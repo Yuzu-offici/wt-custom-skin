@@ -1,15 +1,15 @@
 {
   "name": "wt-custom-skin",
   "displayName": "War Thunder 3D Custom Skin",
-  "version": "1.4.0",
-  "description": "End-to-end 3D precision pipeline for War Thunder ground and air UserSkins with image-driven style & palette derivation, 8 livery styles x 12 PBR presets, modern multi-addon MBT support (ERA/Trophy/accessories/camo-tile fallback/set_tex/net alpha preservation), aircraft-calibrated presets & global scratch removal, Blender Cycles GPU baking, and DX9 A8R8G8B8 export.",
+  "version": "1.5.0",
+  "description": "End-to-end 3D precision pipeline for War Thunder ground and air UserSkins with guided 3-stage player UX (preview before deploy), multi-image palette anchoring & conflict protection, 8 livery styles x 12 PBR presets, modern multi-addon MBT & aircraft support, Blender Cycles GPU baking, and DX9 A8R8G8B8 export.",
   "author": "Yuzu-offici",
   "repository": "https://github.com/Yuzu-offici/wt-custom-skin",
   "homepage": "https://github.com/Yuzu-offici/wt-custom-skin",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Analyze my uploaded reference image(s) to derive a full-vehicle color palette, Top-3 style proposals, and a 1920x1080 concept board",
-    "Run environment doctor and list all selectable War Thunder skin styles and PBR presets",
-    "Bake 4K 3D AO, custom multi-zone PBR _n.dds, and radial wheel hubs for a tank, IFV, or aircraft"
+    "给我的载具做涂装：我会发 1–4 张图片，请先告诉我可贴哪些部位（含局内第三人称常看视角），并按图 1 定整车底色出方案",
+    "多图指定部位制作：图 1 定整车配色并贴车体两侧，图 2 贴在车尾引擎盖，先出 3D 六视角预览图给我确认，暂不写入游戏目录",
+    "局部微调当前涂装：放大车尾/主翼立绘、微调色温或切换一套 PBR 漆面，满意后再导出到游戏 UserSkins"
   ]
 }

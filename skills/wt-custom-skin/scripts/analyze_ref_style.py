@@ -71,30 +71,126 @@ def is_skin_tone(h, s, v):
     return (6.0 <= h <= 42.0) and (0.10 <= s <= 0.52) and (0.58 <= v <= 0.97)
 
 
+def _sample_single_image(p):
+    im = Image.open(p).convert("RGB")
+    w, h = im.size
+    mx, my = int(w * 0.04), int(h * 0.04)
+    if w > 80 and h > 80:
+        im = im.crop((mx, my, w - mx, h - my))
+    im.thumbnail((280, 280), Image.Resampling.LANCZOS)
+    arr = np.array(im, dtype=np.uint8)
+    flat = arr.reshape(-1, 3)
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    edges = cv2.Canny(gray, 80, 180)
+    return flat, float((edges > 0).mean())
+
+
 def _sample_images(image_paths):
     rgb_samples = []
     edge_scores = []
     for p in image_paths:
-        im = Image.open(p).convert("RGB")
-        w, h = im.size
-        # Slight center crop (4%) to reduce border frames / corner watermarks
-        mx, my = int(w * 0.04), int(h * 0.04)
-        if w > 80 and h > 80:
-            im = im.crop((mx, my, w - mx, h - my))
-        im.thumbnail((280, 280), Image.Resampling.LANCZOS)
-        arr = np.array(im, dtype=np.uint8)
-        rgb_samples.append(arr.reshape(-1, 3))
-
-        gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
-        edges = cv2.Canny(gray, 80, 180)
-        edge_scores.append(float((edges > 0).mean()))
+        flat, es = _sample_single_image(p)
+        rgb_samples.append(flat)
+        edge_scores.append(es)
 
     merged = np.concatenate(rgb_samples, axis=0)
-    # Cap sample size for deterministic fast clustering
     if len(merged) > 90000:
         idx = np.linspace(0, len(merged) - 1, 90000, dtype=np.int64)
         merged = merged[idx]
     return merged, float(np.mean(edge_scores))
+
+
+def _analyze_per_image_signatures(image_paths):
+    """Compute lightweight per-image color signature for multi-image palette conflict detection."""
+    sigs = []
+    for idx, p in enumerate(image_paths, 1):
+        flat, es = _sample_single_image(p)
+        clusters = _extract_lab_clusters(flat, k=5)
+        dna = _compute_visual_dna(flat, clusters, es)
+        non_skin = [c for c in clusters if not c["skin"]] or clusters
+        dom = non_skin[0]
+        if dna["warm_ratio"] > dna["cool_ratio"] + 0.12:
+            temp = "暖色调"
+        elif dna["cool_ratio"] > dna["warm_ratio"] + 0.12:
+            temp = "冷色调"
+        else:
+            temp = "中性"
+        sigs.append({
+            "index": idx,
+            "file": Path(p).name,
+            "path": str(p),
+            "dominant_rgb": list(dom["rgb"]),
+            "dominant_hex": dom["hex"],
+            "mean_brightness": dna["mean_brightness"],
+            "mean_saturation": dna["mean_saturation"],
+            "warm_ratio": dna["warm_ratio"],
+            "cool_ratio": dna["cool_ratio"],
+            "temp_cn": temp,
+            "summary_cn": dna["summary_cn"],
+        })
+    return sigs
+
+
+def _detect_multi_image_conflict(sigs, anchor_indices=None):
+    """Detect significant hue/brightness/temperature divergence across multiple player reference images."""
+    if len(sigs) <= 1:
+        return {
+            "image_count": len(sigs),
+            "has_conflict": False,
+            "max_delta_e": 0.0,
+            "max_brightness_diff": 0.0,
+            "temp_clash": False,
+            "anchor_indices": anchor_indices or ([1] if sigs else []),
+            "per_image": sigs,
+            "strategy_cn": "单图全自动取色与风格推演",
+        }
+
+    max_de = 0.0
+    max_dv = 0.0
+    temp_clash = False
+    for i in range(len(sigs)):
+        for j in range(i + 1, len(sigs)):
+            de = lab_distance(sigs[i]["dominant_rgb"], sigs[j]["dominant_rgb"])
+            dv = abs(sigs[i]["mean_brightness"] - sigs[j]["mean_brightness"])
+            max_de = max(max_de, de)
+            max_dv = max(max_dv, dv)
+            if (sigs[i]["temp_cn"] == "暖色调" and sigs[j]["temp_cn"] == "冷色调") or (
+                sigs[i]["temp_cn"] == "冷色调" and sigs[j]["temp_cn"] == "暖色调"
+            ):
+                temp_clash = True
+
+    has_conflict = bool(max_de > 34.0 or max_dv > 0.26 or temp_clash)
+    used_anchors = anchor_indices or ([1] if has_conflict else list(range(1, len(sigs) + 1)))
+
+    if has_conflict:
+        if len(used_anchors) == 1:
+            a_idx = used_anchors[0]
+            strategy = (
+                f"检测到多张参考图色调存在明显差异（ΔE={max_de:.1f}, 明度差={max_dv:.2f}）；"
+                f"已锁定图 {a_idx}（{sigs[a_idx - 1]['file']}）作为整车配色主锚点，其余图片仅作局部贴图并自动做边缘调色融合，避免色调紊乱。"
+            )
+        else:
+            strategy = (
+                f"检测到多张参考图色调存在明显差异（ΔE={max_de:.1f}, 明度差={max_dv:.2f}）；"
+                f"当前按用户指定联合取色，建议如需更统一底色可通过 --palette-anchor 1 锁定单张主图。"
+            )
+    else:
+        if len(used_anchors) == 1:
+            a_idx = used_anchors[0]
+            strategy = f"多图色调协调（ΔE={max_de:.1f}），当前按指定以图 {a_idx} 为整车配色基准，其余图片用于指定部位贴图。"
+        else:
+            strategy = f"多图色调协调一致（ΔE={max_de:.1f}），已自动融合全部参考图提取整车工程色板。"
+
+    return {
+        "image_count": len(sigs),
+        "has_conflict": has_conflict,
+        "max_delta_e": round(max_de, 1),
+        "max_brightness_diff": round(max_dv, 3),
+        "temp_clash": temp_clash,
+        "anchor_indices": used_anchors,
+        "per_image": sigs,
+        "strategy_cn": strategy,
+    }
 
 
 def _extract_lab_clusters(rgb_flat, k=10):
@@ -388,16 +484,74 @@ def _recommend_style_candidates(dna, vehicle_type="ground"):
     return picked
 
 
-def analyze_reference_images(image_paths, vehicle_type="ground", style="auto", pbr_preset="auto"):
+def analyze_reference_images(
+    image_paths, vehicle_type="ground", style="auto", pbr_preset="auto",
+    palette_anchor="auto", decal_only_paths=None, ref_labels=None
+):
     """
     Analyze 1..N player reference images and build a complete vehicle skin design blueprint.
+    Supports:
+      - palette_anchor: "auto" (auto-locks image 1 if multi-image color clash detected) |
+                        "all" (blend all --ref images) |
+                        1-based index (e.g. "1", "2") or file path to lock one anchor image
+      - decal_only_paths: extra images shown on concept board / mapped to vehicle zones
+                          without altering the vehicle's base engineering palette
+      - ref_labels: optional placement labels corresponding to each image
     """
-    paths = [str(Path(p).resolve()) for p in image_paths]
-    for p in paths:
+    ref_paths = [str(Path(p).resolve()) for p in image_paths]
+    decal_paths = [str(Path(p).resolve()) for p in (decal_only_paths or [])]
+    all_paths = ref_paths + [p for p in decal_paths if p not in ref_paths]
+    for p in all_paths:
         if not os.path.isfile(p):
             raise FileNotFoundError(f"Reference image not found: {p}")
 
-    rgb_flat, edge_density = _sample_images(paths)
+    sigs = _analyze_per_image_signatures(all_paths)
+
+    # Determine which image(s) drive the vehicle engineering palette
+    explicit_anchors = None
+    if palette_anchor and str(palette_anchor).lower() not in ("auto", "all"):
+        pa_str = str(palette_anchor).strip()
+        if pa_str.isdigit():
+            idx = max(1, min(len(all_paths), int(pa_str)))
+            explicit_anchors = [idx]
+        else:
+            pa_res = str(Path(pa_str).resolve())
+            matched = [i + 1 for i, p in enumerate(all_paths) if p == pa_res or Path(p).name == pa_str]
+            explicit_anchors = matched[:1] if matched else [1]
+    elif str(palette_anchor).lower() == "all":
+        explicit_anchors = list(range(1, len(ref_paths) + 1))
+
+    # First check multi-image divergence
+    pre_conflict = _detect_multi_image_conflict(sigs, anchor_indices=explicit_anchors)
+    if explicit_anchors is None:
+        if pre_conflict["has_conflict"]:
+            # Automatically anchor to Image 1 to prevent muddy / confused base palette
+            used_anchor_indices = [1]
+        else:
+            used_anchor_indices = list(range(1, len(ref_paths) + 1))
+    else:
+        used_anchor_indices = explicit_anchors
+
+    multi_info = _detect_multi_image_conflict(sigs, anchor_indices=used_anchor_indices)
+    palette_paths = [all_paths[i - 1] for i in used_anchor_indices]
+
+    # Attach optional placement labels & role tags per image
+    placement_map = []
+    for idx, p in enumerate(all_paths, 1):
+        lbl = ref_labels[idx - 1] if (ref_labels and idx - 1 < len(ref_labels)) else ""
+        is_anchor = idx in used_anchor_indices
+        placement_map.append({
+            "index": idx,
+            "file": Path(p).name,
+            "path": p,
+            "role": "palette_anchor" if is_anchor else "decal_only",
+            "role_cn": "主色调锚定 + 贴图" if is_anchor else "局部贴图（自动边缘融色）",
+            "zone_label": lbl,
+            "dominant_hex": sigs[idx - 1]["dominant_hex"],
+            "temp_cn": sigs[idx - 1]["temp_cn"],
+        })
+
+    rgb_flat, edge_density = _sample_images(palette_paths)
     clusters = _extract_lab_clusters(rgb_flat, k=10)
     dna = _compute_visual_dna(rgb_flat, clusters, edge_density)
     palette_roles, wheel_palette = _assign_engineering_palette(clusters, dna)
@@ -428,7 +582,11 @@ def analyze_reference_images(image_paths, vehicle_type="ground", style="auto", p
     blueprint = {
         "mode": mode,
         "vehicle_type": vehicle_type,
-        "reference_images": paths,
+        "reference_images": all_paths,
+        "palette_anchor_images": palette_paths,
+        "decal_only_images": [p for p in all_paths if p not in palette_paths],
+        "placement_map": placement_map,
+        "multi_image_analysis": multi_info,
         "visual_dna": dna,
         "selected": {
             "style": sel_style,
@@ -465,16 +623,27 @@ def analyze_reference_images(image_paths, vehicle_type="ground", style="auto", p
 def main():
     ap = argparse.ArgumentParser(description="Analyze player reference image(s) to derive vehicle skin style & color blueprint.")
     ap.add_argument("--ref", nargs="+", required=True, help="One or more player reference images")
+    ap.add_argument("--decal-only", nargs="*", default=None,
+                    help="Extra reference image(s) used only for local decals (excluded from base palette clustering)")
+    ap.add_argument("--palette-anchor", default="auto",
+                    help="'auto' (default: auto-lock image 1 if color clash detected), 'all', or 1-based image index / filename")
+    ap.add_argument("--ref-labels", nargs="*", default=None,
+                    help="Optional placement zone labels matching each image (e.g. '车体左面' '车尾引擎盖')")
     ap.add_argument("--vehicle-type", default="ground", choices=["ground", "air"])
     ap.add_argument("--style", default="auto", choices=["auto"] + list(LIVERY_STYLES.keys()),
                     help="'auto' infers style from image DNA, or pass one of the 8 livery styles")
     ap.add_argument("--pbr-preset", default="auto", choices=["auto"] + list(PBR_PRESETS.keys()),
-                    help="'auto' infers PBR from image DNA, or pass one of the 10 PBR presets")
+                    help="'auto' infers PBR from image DNA, or pass one of the 12 PBR presets")
     ap.add_argument("--out-json", default=None, help="Optional path to save design_blueprint.json")
     ap.add_argument("--json", action="store_true", help="Print full JSON to stdout")
     args = ap.parse_args()
 
-    bp = analyze_reference_images(args.ref, args.vehicle_type, args.style, args.pbr_preset)
+    bp = analyze_reference_images(
+        args.ref, args.vehicle_type, args.style, args.pbr_preset,
+        palette_anchor=args.palette_anchor,
+        decal_only_paths=args.decal_only,
+        ref_labels=args.ref_labels,
+    )
     if args.out_json:
         Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out_json).write_text(json.dumps(bp, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -485,7 +654,14 @@ def main():
 
     dna = bp["visual_dna"]
     sel = bp["selected"]
+    mi = bp["multi_image_analysis"]
     print(f"IMAGE-DRIVEN DESIGN BLUEPRINT :: mode={bp['mode']}")
+    if mi["image_count"] > 1:
+        tag = "COLOR_CONFLICT_PROTECTED" if mi["has_conflict"] else "MULTI_IMAGE_HARMONIZED"
+        print(f"  多图定调策略 [{tag}]: {mi['strategy_cn']}")
+        for pm in bp["placement_map"]:
+            z = f" -> {pm['zone_label']}" if pm["zone_label"] else ""
+            print(f"    - [图{pm['index']}] {pm['file']} ({pm['dominant_hex']} {pm['temp_cn']}) [{pm['role_cn']}]{z}")
     print(f"  视觉 DNA   : {dna['summary_cn']} (V={dna['mean_brightness']}, S={dna['mean_saturation']}, dark={dna['dark_ratio']}, bright={dna['bright_ratio']})")
     print(f"  主推荐方案 : {sel['style']} ({sel['style_label']}) x {sel['pbr_preset']} ({sel['pbr_label']})")
     print(f"  设计依据   : {sel['reason']}")

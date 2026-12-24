@@ -6,6 +6,19 @@ An open-source [Antigravity](https://antigravity.google) plugin that turns War T
 
 ---
 
+## 30 秒上手速查（直接发对话就能用）
+
+1. **发图 + 说载具**：在 Antigravity 对话中发送 **1–6 张参考图**，说明目标载具名称（支持指定每张图贴哪里，例如车尾引擎盖、左右车体、机背主翼、垂尾；多图色调不同时可指定「用图 1 定整车底色」，系统会自动防色差紊乱）。
+2. **先看 3D 六视角预览，随时指令改**：插件会先生成 **3D 六视角实机效果图**（不提前污染游戏目录）；你可以随时发指令改局部（放大立绘、换位置、补新图、调亮/换漆面）。
+3. **满意再导出，游戏 `Alt + F9` 热刷新**：回复「确认部署」后，插件仅将纯净 DX9 `.dds` 与 `.blk` 写入 `UserSkins` 目录，车库按 **`Alt + F9`** 立即生效。
+
+### 3 句万能对话模板（直接复制）
+- **单图省心版**：`用这张图给【载具名】做自定义涂装，先给我出配色方案和 3D 六视角预览。`
+- **多图指定部位版**：`用这 3 张图给【载具名】做涂装：按图 1 定整车配色，图 1 贴车体左侧，图 2 贴车尾引擎盖（局内常看），图 3 贴车体右侧，先出预览图。`
+- **预览后局部微调版**：`车尾的立绘再放大一点，整车漆面换成高光冰瓷清漆，改完再给我看一次预览；没问题就部署进游戏。`
+
+---
+
 ## Key Features
 
 - **Zero-Hardcode Environment Discovery (`wt_env.py`)**: Automatically locates Steam `libraryfolders.vdf` / War Thunder, Blender 4.x (+ bundled Python), and `wt-unpack`, with a built-in `--doctor` diagnostic command.
@@ -17,10 +30,11 @@ An open-source [Antigravity](https://antigravity.google) plugin that turns War T
   - Query all styles anytime with `python ./skills/wt-custom-skin/scripts/wt_skin_toolkit.py --list-styles`;
   - Ground (`Alpha=0` + optional cutout `alpha_mask`) & Air (`Alpha=255`, optional `_dmg` slots) 128-byte classic DX9 `A8R8G8B8` DDS writer.
 - **BBox-Adaptive 6-View QA Renderer (`render_wt_6view.py`)**: Auto-computes 6 camera angles and studio lighting from `vehicle_profile.json`, links physical clearcoat vs. matte rubber masks, outputs a `3×2` verification sheet + inspectable `.blend`.
-- **Image-Driven Style & Color Engine (`analyze_ref_style.py` + `make_concept_board.py`)**:
-  - Accepts **1–4 player-provided reference images**, analyzes perceptual visual DNA in CIELAB/HSV (brightness, saturation, warm/cool balance, contrast, edge complexity), and automatically derives a **5-role vehicle engineering palette** (avoiding raw portrait skin tones on main armor) + **4-layer wheel/tire palette** + **Top-3 recommended (Style × PBR) proposals**;
-  - Outputs both a `1920×1080` visual concept board and a machine-readable `*_blueprint.json` directly consumable by Blender 3D baking scripts (`wt_skin_toolkit.load_design_blueprint()`).
-- **Interactive Visual Handbook (`skills/wt-custom-skin/resources/handbook.html`)**: Includes an interactive 8×12 style mixer, local image color analyzer, prompt builder, and live PBR shader preview. Works both inside Antigravity's side pane and standalone in any desktop browser or GitHub Pages.
+- **Image-Driven Style & Multi-Image Palette Anchoring (`analyze_ref_style.py` + `make_concept_board.py`)**:
+  - Accepts **1–6 player-provided reference images** with optional `--palette-anchor` / `--decal-only` / `--ref-labels`; automatically detects multi-image color divergence in CIELAB and locks Image 1 as the palette anchor to prevent muddy palettes while blending extra decals cleanly into their assigned zones;
+  - Outputs both a `1920×1080` visual concept board (with per-image placement badges) and a machine-readable `*_blueprint.json` directly consumable by Blender 3D baking scripts (`wt_skin_toolkit.load_design_blueprint()`).
+- **Preview-Before-Deploy Guided UX**: Generates 3D 6-view preview renders in the workspace first for iterative natural-language refinement, and writes ONLY clean `.dds` + `.blk` files into `UserSkins` once the player confirms.
+- **Optional Advanced Visual Handbook (`skills/wt-custom-skin/resources/handbook.html`)**: Available for users who want an interactive 8×12 style mixer, live PBR shader preview, or an optional multi-image zone slot planner (not required for standard chat usage).
 - **Chinese User Guide**: [docs/USER_GUIDE.md](./docs/USER_GUIDE.md)
 
 ---

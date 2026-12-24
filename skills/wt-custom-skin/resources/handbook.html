@@ -63,7 +63,7 @@
         <div class="space-y-1.5 min-w-0">
           <div class="flex flex-wrap items-center gap-2">
             <span class="px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">ANTIGRAVITY PLUGIN</span>
-            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--muted-foreground)]">wt-custom-skin v1.4</span>
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--muted-foreground)]">wt-custom-skin v1.5</span>
             <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--success)]">MBT &amp; Air Pro · 8×12</span>
             <button id="theme-toggle" class="hidden px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] cursor-pointer">切换明/暗主题</button>
           </div>
@@ -97,6 +97,7 @@
         <button data-tab="pipeline" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]">02 七步自动化流程</button>
         <button data-tab="pitfalls" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]">03 三大 3D 精度防坑图解</button>
         <button data-tab="toolkit" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]">04 插件架构与脚本速查</button>
+        <button data-tab="mapper" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]">05 进阶：多图部位分配（可选）</button>
       </nav>
     </header>
 
@@ -347,6 +348,51 @@
             </div>
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: 进阶多图部位分配器（可选） ==================== -->
+    <section id="panel-mapper" class="tab-panel hidden space-y-5">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2">
+              <h2 class="text-base sm:text-lg font-semibold">进阶功能：多图部位分配与对话指令生成器（可选）</h2>
+              <span class="px-2 py-0.5 rounded text-xs font-mono bg-[var(--content)] border border-[var(--border)] text-[var(--muted-foreground)]">OPTIONAL</span>
+            </div>
+            <p class="text-xs text-[var(--muted-foreground)] mt-1">日常可直接在对话中发图并口头说明位置；如需精确规划多张不同色调图片的贴图位置与主色调锚点，可在此拖放预览并一键生成对话指令。</p>
+          </div>
+          <div class="flex items-center gap-2 shrink-0 text-xs">
+            <button data-vtype="ground" class="map-vtype-btn px-3 py-1.5 rounded-lg font-medium cursor-pointer bg-[var(--primary)] text-[var(--primary-foreground)]">陆战载具</button>
+            <button data-vtype="air" class="map-vtype-btn px-3 py-1.5 rounded-lg font-medium cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]">空战载具</button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-3 text-xs">
+          <label class="flex items-center gap-2">
+            <span class="text-[var(--muted-foreground)]">目标载具名称：</span>
+            <input id="map-vehicle-name" type="text" value="T-80UD" placeholder="例如 T-80UD / M1A2 SEP3 / 幻影 2000-5Ei" class="px-2.5 py-1.5 rounded-lg bg-[var(--content)] border border-[var(--border)] text-[var(--foreground)] w-56" />
+          </label>
+          <span class="text-[var(--muted-foreground)]">勾选任意槽位右上角的「主色调」可锁定整车配色基底，其余异色图仅作局部贴图并自动边缘融色。</span>
+        </div>
+
+        <div id="map-slot-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3"></div>
+
+        <div class="p-4 rounded-xl bg-[var(--content)] border border-[var(--border)] space-y-2">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold">生成的完整多图对话指令（发图时一并粘贴发送即可）</span>
+            <div class="flex items-center gap-2">
+              <button id="map-clear-btn" class="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] cursor-pointer">清空槽位</button>
+              <button id="map-copy-btn" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">复制指令</button>
+            </div>
+          </div>
+          <pre id="map-output-prompt" class="text-xs font-mono text-[var(--code-foreground)] m-0 leading-relaxed"></pre>
+        </div>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3">
+        <h3 class="text-sm font-semibold">交付预览后的常用微调指令速点栏（点击即可复制）</h3>
+        <div id="quick-refine-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs"></div>
       </div>
     </section>
 
@@ -866,6 +912,163 @@
     }
     pitBtns.forEach(b => b.addEventListener('click', () => renderPitfall(b.dataset.pit)));
     renderPitfall('jagged');
+
+    // ==================== TAB 5: Optional Advanced Multi-Image Slot Mapper ====================
+    const MAP_SLOTS_CFG = {
+      ground: [
+        { id: 'rear_deck', label: '车尾引擎盖', tag: '局内第三人称常看', hot: true },
+        { id: 'left_side', label: '车体左面', tag: '宽幅立绘区', hot: false },
+        { id: 'right_side', label: '车体右面', tag: '宽幅立绘区', hot: false },
+        { id: 'front_glacis', label: '车体正前首上', tag: '正脸展示区', hot: false },
+        { id: 'turret_top', label: '炮塔顶 / 炮塔后部', tag: '随炮塔转动视角', hot: true }
+      ],
+      air: [
+        { id: 'left_wing', label: '左主翼（机背）', tag: '局内第三人称常看', hot: true },
+        { id: 'right_wing', label: '右主翼（机背）', tag: '对称/手写体标语', hot: true },
+        { id: 'tail_l', label: '左侧垂尾', tag: '侧面特写区', hot: false },
+        { id: 'tail_r', label: '右侧垂尾', tag: '侧面特写区', hot: false },
+        { id: 'nose_sides', label: '机头两侧', tag: '机号与徽标区', hot: false }
+      ]
+    };
+    const QUICK_REFINES = [
+      { title: '在车尾引擎盖补充/放大角色特写', text: '帮我把这张图放到车尾引擎盖（炮塔后方），脸部居中放大，方便局内第三人称随时看到，整车底色保持不变，先重新渲染六视角预览。' },
+      { title: '切换整车漆面光泽度（无损保留构图）', text: '保留当前构图与立绘位置不变，把整车漆面材质切换为 gloss_porcelain（冰瓷高光清漆，或改为 weathered_matte 写实哑光），重新出预览图。' },
+      { title: '提亮整车配色并消除暗部发脏', text: '整体配色再提亮 10%，降低暗部 AO 压制，让立绘面部更清透，改完再给我看一次六视角预览。' },
+      { title: '确认预览效果并正式写入游戏目录', text: '当前六视角预览效果满意，请确认部署：仅将纯净 DX9 .dds 和 .blk 导出写入战争雷霆 UserSkins 目录（不要放预览图进去）。' }
+    ];
+
+    let mapVType = 'ground';
+    let mapFiles = {};
+    let mapAnchorId = 'rear_deck';
+
+    const mapGridEl = document.getElementById('map-slot-grid');
+    const mapPromptEl = document.getElementById('map-output-prompt');
+    const mapVehInput = document.getElementById('map-vehicle-name');
+
+    function updateMapPrompt() {
+      const vname = (mapVehInput.value || '').trim() || (mapVType === 'air' ? '幻影 2000-5Ei' : 'T-80UD');
+      const slots = MAP_SLOTS_CFG[mapVType];
+      const assigned = [];
+      let anchorSlot = null;
+      let idx = 1;
+      slots.forEach(s => {
+        const info = mapFiles[s.id];
+        if (info) {
+          const item = { num: idx++, slot: s, name: info.name, isAnchor: s.id === mapAnchorId };
+          assigned.push(item);
+          if (item.isAnchor) anchorSlot = item;
+        }
+      });
+      if (assigned.length > 0 && !anchorSlot) {
+        assigned[0].isAnchor = true;
+        anchorSlot = assigned[0];
+        mapAnchorId = assigned[0].slot.id;
+      }
+      const modeText = mapVType === 'air' ? '空战模式' : '陆战模式';
+      if (assigned.length === 0) {
+        mapPromptEl.textContent = `用我发送的参考图给 ${vname} 做自定义涂装（${modeText}，流派 ${curStyleId} × 材质 ${curPresetName}）：请按图 1 定整车底色，优先保证${mapVType === 'air' ? '机背主翼与垂尾' : '车尾引擎盖与车体两侧'}清晰无畸变；先输出 3D 六视角预览图给我确认，暂不写入游戏 UserSkins 目录。`;
+        return;
+      }
+      const mapLines = assigned.map(a => `图 ${a.num}（${a.name}）贴在【${a.slot.label}】${a.isAnchor ? '并作为整车配色主锚定图' : '（仅作局部贴图，自动做边缘氛围融色防色差紊乱）'}`);
+      mapPromptEl.textContent = `用我上传的 ${assigned.length} 张图片给 ${vname} 做自定义涂装（${modeText}，流派 ${curStyleId} × 材质 ${curPresetName}）：\n` +
+        mapLines.map(l => `- ${l}`).join('\n') +
+        `\n请先生成 3D 六视角预览图给我验收（暂不写入游戏 UserSkins 目录），我确认满意或微调后再正式部署。`;
+    }
+
+    function renderMapSlots() {
+      const slots = MAP_SLOTS_CFG[mapVType];
+      mapGridEl.innerHTML = slots.map(s => {
+        const info = mapFiles[s.id];
+        const isAnchor = mapAnchorId === s.id;
+        return `
+          <div data-slot="${s.id}" class="map-slot-card rounded-xl bg-[var(--content)] border ${isAnchor ? 'border-[var(--primary)]' : 'border-[var(--border)]'} p-3 flex flex-col justify-between gap-2.5 transition">
+            <div class="space-y-1">
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-xs font-semibold">${s.label}</span>
+                <label class="flex items-center gap-1 text-[11px] cursor-pointer text-[var(--muted-foreground)]">
+                  <input type="radio" name="map-anchor" value="${s.id}" ${isAnchor ? 'checked' : ''} class="map-anchor-radio accent-[var(--primary)]" />主色调
+                </label>
+              </div>
+              <div class="text-[11px] ${s.hot ? 'text-[var(--success)] font-medium' : 'text-[var(--muted-foreground)]'}">${s.tag}</div>
+            </div>
+            <label class="flex flex-col items-center justify-center min-h-[108px] rounded-lg bg-[var(--card)] border border-dashed border-[var(--border)] p-2 cursor-pointer overflow-hidden text-center">
+              ${info
+                ? `<img src="${info.url}" class="max-h-[96px] w-auto rounded object-contain" alt="${s.label}" /><div class="text-[10px] font-mono text-[var(--muted-foreground)] truncate w-full mt-1">${info.name}</div>`
+                : `<div class="text-[11px] text-[var(--muted-foreground)] leading-relaxed">点击或拖入图片<br/>指定贴至此部位</div>`}
+              <input type="file" accept="image/*" class="map-slot-input hidden" data-slot="${s.id}" />
+            </label>
+          </div>`;
+      }).join('');
+
+      mapGridEl.querySelectorAll('.map-anchor-radio').forEach(r => {
+        r.addEventListener('change', () => { mapAnchorId = r.value; renderMapSlots(); });
+      });
+      mapGridEl.querySelectorAll('.map-slot-input').forEach(inp => {
+        inp.addEventListener('change', e => {
+          const f = e.target.files && e.target.files[0];
+          if (!f) return;
+          const sid = inp.dataset.slot;
+          mapFiles[sid] = { name: f.name, url: URL.createObjectURL(f) };
+          if (Object.keys(mapFiles).length === 1) mapAnchorId = sid;
+          renderMapSlots();
+        });
+      });
+      mapGridEl.querySelectorAll('.map-slot-card').forEach(card => {
+        card.addEventListener('dragover', e => { e.preventDefault(); card.classList.add('border-[var(--primary)]'); });
+        card.addEventListener('dragleave', () => renderMapSlots());
+        card.addEventListener('drop', e => {
+          e.preventDefault();
+          const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+          if (!f || !f.type.startsWith('image/')) return;
+          const sid = card.dataset.slot;
+          mapFiles[sid] = { name: f.name, url: URL.createObjectURL(f) };
+          if (Object.keys(mapFiles).length === 1) mapAnchorId = sid;
+          renderMapSlots();
+        });
+      });
+      updateMapPrompt();
+    }
+
+    document.querySelectorAll('.map-vtype-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        mapVType = btn.dataset.vtype;
+        mapFiles = {};
+        mapAnchorId = MAP_SLOTS_CFG[mapVType][0].id;
+        mapVehInput.value = mapVType === 'air' ? '幻影 2000-5Ei' : 'T-80UD';
+        document.querySelectorAll('.map-vtype-btn').forEach(b => {
+          const act = b.dataset.vtype === mapVType;
+          b.className = act
+            ? 'map-vtype-btn px-3 py-1.5 rounded-lg font-medium cursor-pointer bg-[var(--primary)] text-[var(--primary-foreground)]'
+            : 'map-vtype-btn px-3 py-1.5 rounded-lg font-medium cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]';
+        });
+        renderMapSlots();
+      });
+    });
+    mapVehInput.addEventListener('input', updateMapPrompt);
+    document.getElementById('map-clear-btn').addEventListener('click', () => { mapFiles = {}; renderMapSlots(); });
+    document.getElementById('map-copy-btn').addEventListener('click', () => {
+      navigator.clipboard?.writeText(mapPromptEl.textContent);
+      const b = document.getElementById('map-copy-btn');
+      b.textContent = '已复制';
+      setTimeout(() => b.textContent = '复制指令', 1200);
+    });
+
+    const refineListEl = document.getElementById('quick-refine-list');
+    refineListEl.innerHTML = QUICK_REFINES.map((r, i) => `
+      <button data-ridx="${i}" class="quick-refine-btn text-left p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] hover:border-[var(--primary)] cursor-pointer transition space-y-1">
+        <div class="font-semibold text-[var(--foreground)]">${r.title}</div>
+        <div class="text-[var(--muted-foreground)] leading-relaxed">${r.text}</div>
+      </button>`).join('');
+    refineListEl.querySelectorAll('.quick-refine-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.ridx);
+        navigator.clipboard?.writeText(QUICK_REFINES[idx].text);
+        const orig = btn.querySelector('.font-semibold').textContent;
+        btn.querySelector('.font-semibold').textContent = '已复制，可直接粘贴至对话框';
+        setTimeout(() => btn.querySelector('.font-semibold').textContent = orig, 1300);
+      });
+    });
+    renderMapSlots();
   </script>
 </body>
 </html>

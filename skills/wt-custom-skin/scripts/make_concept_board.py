@@ -55,25 +55,23 @@ def paste_fit(canvas, img, box):
     canvas.paste(resized, (x0 + (bw - nw) // 2, y0 + (bh - nh) // 2))
 
 
-def paste_ref_collage(canvas, ref_paths, box):
-    """Display 1..4 player reference images cleanly inside the left hero card."""
+def paste_ref_collage(canvas, ref_paths, box, placement_map=None):
+    """Display 1..4 player reference images cleanly inside the left hero card with optional zone badges."""
     x0, y0, x1, y1 = box
     imgs = [Image.open(p).convert("RGB") for p in ref_paths[:4]]
     n = len(imgs)
     gap = 10
+    slots = []
     if n == 1:
-        paste_fit(canvas, imgs[0], box)
+        slots = [box]
     elif n == 2:
-        # Portrait images side-by-side; landscape images stacked
         avg_ar = sum(im.size[0] / max(im.size[1], 1) for im in imgs) / 2.0
         if avg_ar < 1.05:
             mid_x = (x0 + x1) // 2
-            paste_fit(canvas, imgs[0], (x0, y0, mid_x - gap // 2, y1))
-            paste_fit(canvas, imgs[1], (mid_x + gap // 2, y0, x1, y1))
+            slots = [(x0, y0, mid_x - gap // 2, y1), (mid_x + gap // 2, y0, x1, y1)]
         else:
             mid_y = (y0 + y1) // 2
-            paste_fit(canvas, imgs[0], (x0, y0, x1, mid_y - gap // 2))
-            paste_fit(canvas, imgs[1], (x0, mid_y + gap // 2, x1, y1))
+            slots = [(x0, y0, x1, mid_y - gap // 2), (x0, mid_y + gap // 2, x1, y1)]
     else:
         mid_x = (x0 + x1) // 2
         mid_y = (y0 + y1) // 2
@@ -83,14 +81,34 @@ def paste_ref_collage(canvas, ref_paths, box):
             (x0, mid_y + gap // 2, mid_x - gap // 2, y1),
             (mid_x + gap // 2, mid_y + gap // 2, x1, y1),
         ]
-        for im, sl in zip(imgs, slots):
-            paste_fit(canvas, im, sl)
+
+    d = ImageDraw.Draw(canvas)
+    f_badge = load_font(12, bold=True)
+    for idx, (im, sl) in enumerate(zip(imgs, slots)):
+        paste_fit(canvas, im, sl)
+        if placement_map and idx < len(placement_map) and (n > 1 or placement_map[idx].get("zone_label")):
+            pm = placement_map[idx]
+            role_short = "主色调" if pm["role"] == "palette_anchor" else "仅贴图"
+            z_lbl = pm.get("zone_label") or ""
+            tag = f"图{pm['index']}·{role_short}" + (f" → {z_lbl}" if z_lbl else "")
+            bx0, by0 = sl[0] + 6, sl[1] + 6
+            tw = min(sl[2] - sl[0] - 12, max(90, len(tag) * 12 + 16))
+            col_bg = (22, 46, 78, 228) if pm["role"] == "palette_anchor" else (32, 36, 48, 222)
+            col_ol = (88, 178, 255, 220) if pm["role"] == "palette_anchor" else (140, 155, 175, 190)
+            d.rounded_rectangle([bx0, by0, bx0 + tw, by0 + 24], radius=5, fill=col_bg, outline=col_ol, width=1)
+            d.text((bx0 + 7, by0 + 4), tag[:24], font=f_badge, fill=(242, 248, 255, 255))
 
 
 def main():
     ap = argparse.ArgumentParser(description="Generate an image-driven 1920x1080 custom skin concept board.")
     ap.add_argument("--list-styles", action="store_true", help="List available livery styles and PBR presets")
     ap.add_argument("--ref", nargs="+", default=None, help="One or more player reference images")
+    ap.add_argument("--decal-only", nargs="*", default=None,
+                    help="Extra reference image(s) used only for local decals (excluded from base palette)")
+    ap.add_argument("--palette-anchor", default="auto",
+                    help="'auto' (locks image 1 on multi-image color clash), 'all', or 1-based index / filename")
+    ap.add_argument("--ref-labels", nargs="*", default=None,
+                    help="Optional placement zone labels matching each reference image")
     ap.add_argument("--out", default=None, help="Output PNG path")
     ap.add_argument("--out-json", default=None, help="Optional blueprint JSON path (defaults next to --out)")
     ap.add_argument("--vehicle-type", default="ground", choices=["ground", "air"])
@@ -99,7 +117,7 @@ def main():
     ap.add_argument("--style", default="auto", choices=["auto"] + list(LIVERY_STYLES.keys()),
                     help="'auto' infers style from image DNA, or specify one of 8 livery styles")
     ap.add_argument("--pbr-preset", default="auto", choices=["auto"] + list(PBR_PRESETS.keys()),
-                    help="'auto' infers PBR finish from image DNA, or specify one of 10 PBR presets")
+                    help="'auto' infers PBR finish from image DNA, or specify one of 12 PBR presets")
     ap.add_argument("--vehicle-img", default=None, help="Optional side-view or 4-view render from prep_wt_vehicle.py")
     ap.add_argument("--notes", nargs="*", default=None, help="Optional 4 zone notes overriding style defaults")
     args = ap.parse_args()
@@ -117,13 +135,20 @@ def main():
     if not args.ref or not args.out:
         ap.error("--ref and --out are required unless --list-styles is specified.")
 
-    bp = analyze_reference_images(args.ref, args.vehicle_type, args.style, args.pbr_preset)
+    bp = analyze_reference_images(
+        args.ref, args.vehicle_type, args.style, args.pbr_preset,
+        palette_anchor=args.palette_anchor,
+        decal_only_paths=args.decal_only,
+        ref_labels=args.ref_labels,
+    )
     out_json = args.out_json or str(Path(args.out).with_name(Path(args.out).stem + "_blueprint.json"))
     Path(out_json).parent.mkdir(parents=True, exist_ok=True)
     Path(out_json).write_text(json.dumps(bp, ensure_ascii=False, indent=2), encoding="utf-8")
 
     sel = bp["selected"]
     dna = bp["visual_dna"]
+    mi = bp.get("multi_image_analysis", {})
+    all_refs = bp.get("reference_images", args.ref)
     roles = bp["palette_roles"]
     wheel = bp["wheel_palette"]
     pbr = bp["pbr_calibrated"]
@@ -154,12 +179,16 @@ def main():
     d.rounded_rectangle([W - 445, 22, W - 36, 66], radius=8, fill=(24, 34, 52, 240), outline=(*C_ACCENT, 190), width=1)
     d.text((W - 430, 34), badge, font=load_font(15, mono=True), fill=(*C_TEXT, 248))
 
-    # 左上：玩家参考图卡片（支持 1-4 图拼排）
+    # 左上：玩家参考图卡片（支持 1-4 图拼排 + 部位/主色调标签）
     cx0, cy0, cx1, cy1 = 40, 110, 470, 628
     d.rounded_rectangle([cx0, cy0, cx1, cy1], radius=12, fill=(*C_CARD, 245), outline=(*C_ACCENT, 150), width=2)
-    ref_tag = f"01  玩家参考图（{len(args.ref)} 张联合取色）" if len(args.ref) > 1 else "01  玩家参考图（视觉设计源）"
-    d.text((cx0 + 18, cy0 + 14), ref_tag, font=load_font(18, bold=True), fill=(*C_TEXT, 255))
-    paste_ref_collage(canvas, args.ref, (cx0 + 16, cy0 + 48, cx1 - 16, cy1 - 16))
+    if len(all_refs) > 1:
+        a_list = ",".join(str(i) for i in mi.get("anchor_indices", [1]))
+        ref_tag = f"01  玩家参考图（{len(all_refs)} 张 · 主色调=图{a_list}）"
+    else:
+        ref_tag = "01  玩家参考图（视觉设计源）"
+    d.text((cx0 + 18, cy0 + 14), ref_tag, font=load_font(17, bold=True), fill=(*C_TEXT, 255))
+    paste_ref_collage(canvas, all_refs, (cx0 + 16, cy0 + 48, cx1 - 16, cy1 - 16), placement_map=bp.get("placement_map"))
     d = ImageDraw.Draw(canvas)
 
     # 左下：图像推理的 Top-3 可选方案 + 轮毂配色 + PBR 参数
@@ -200,10 +229,14 @@ def main():
     pbr_line = f"PBR 主甲 R={int(pbr['base'][0])}/B={int(pbr['base'][1])} · 立绘 R={int(pbr['art'][0])} · 金属 R={int(pbr['metal'][0])}/B={int(pbr['metal'][1])} · 胎 R={int(pbr['rubber'][0])}"
     d.text((px0 + 18, py_pbr), pbr_line, font=load_font(12, mono=False), fill=(*C_MUTED, 230))
 
-    # 右上：5 大整车工程色板（CIELAB 智能角色分配，避免肤色主甲）
+    # 右上：5 大整车工程色板（CIELAB 智能角色分配，避免肤色主甲；多图色差时展示锚定提示）
     sx0, sy0, sx1, sy1 = 496, 110, 1880, 310
     d.rounded_rectangle([sx0, sy0, sx1, sy1], radius=12, fill=(*C_CARD, 245), outline=(*C_ACCENT, 150), width=2)
-    d.text((sx0 + 22, sy0 + 14), f"03  以图派生：整车 5 角色工程配色方案（CIELAB 语义分配 · {dna['summary_cn']}）", font=load_font(17, bold=True), fill=(*C_TEXT, 255))
+    title_03 = f"03  以图派生：整车 5 角色工程配色方案（CIELAB 语义分配 · {dna['summary_cn']}）"
+    if mi.get("has_conflict"):
+        a_str = ",".join(str(i) for i in mi.get("anchor_indices", [1]))
+        title_03 += f"  [已锚定图{a_str}防色差紊乱]"
+    d.text((sx0 + 22, sy0 + 14), title_03, font=load_font(17, bold=True), fill=(*C_TEXT, 255))
 
     bar_x, bar_y, bar_w, bar_h = sx0 + 22, sy0 + 54, (sx1 - sx0 - 44), 24
     cur_x = bar_x

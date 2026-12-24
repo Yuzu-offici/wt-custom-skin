@@ -7,7 +7,38 @@ description: >-
 
 # War Thunder 3D Precision Custom Skin Pipeline (`wt-custom-skin`)
 
-End-to-end workflow for building high-precision War Thunder `UserSkins` from native LOD 0 3D models via **Image-Driven Style & Palette Derivation (`analyze_ref_style.py`)** + `wt-unpack` + Blender 4.x Cycles GPU + **8 Livery Styles × 12 Declarative PBR Presets** + classic DX9 `A8R8G8B8` DDS export.
+End-to-end workflow for building high-precision War Thunder `UserSkins` from native LOD 0 3D models via **Image-Driven Style & Multi-Image Palette Anchoring (`analyze_ref_style.py`)** + `wt-unpack` + Blender 4.x Cycles GPU + **8 Livery Styles × 12 Declarative PBR Presets** + classic DX9 `A8R8G8B8` DDS export.
+
+## Mandatory 3-Stage Player Guidance Protocol (UX First)
+
+Keep technical jargon out of player-facing prompts and guide the user cleanly through 3 checkpoints:
+
+### Stage A — Onboarding & Multi-Image Capabilities (First Turn / Incomplete Brief)
+Whenever a user starts a new skin request without specifying full placement details, give a brief 3-point capability reminder in plain language:
+1. **支持多图指定部位**：可以一次发送 1–6 张图片并直接说明贴哪里（实战视角提示：陆战第三人称最常看到 **车尾引擎盖与炮塔后部**，空战最常看到 **机背主翼与垂尾**）。
+2. **多图异色不紊乱**：如果几张参考图色调差距大，可以指定「用图 1 定整车底色」，其余图仅作局部贴图并自动做边缘融色（系统也会通过 CIELAB 色差自动检测并默认锚定图 1）。
+3. **先看 3D 六视角预览，满意再部署**：效果图只保存在预览区，不提前写入游戏 `UserSkins` 目录；看到六视角渲染图后可以随时用指令局部微调，确认满意后再导出到游戏目录。
+
+### Stage B — Plain-Language Design Confirmation Card (Before Baking)
+Before running heavy 4K GPU baking (unless the user asked to build directly), present a concise table showing:
+- **目标载具**与**视角类型**（陆战 / 空战）
+- **图片 ↔ 部位映射表**（标明哪张图定整车底色、每张图贴在哪个部位；若检测到多图色差则明确告知已启用主色调锚定防紊乱）
+- **推荐风格与漆面组合（A / B / C）**及 5 色简明说明
+
+### Stage C — 6-View Preview Explanation + Refinement Menu (Before Deploying to `UserSkins`)
+After rendering `render_wt_6view.py`:
+- **不要将效果图或未确认的草稿写入游戏 `UserSkins` 目录**（除非用户在开工指令中明确要求直接部署；且正式部署时 `UserSkins/<skin>/` 内**严禁**混入任何预览 `.png`）。
+- 明确告诉用户：**「这是 3D 实机六视角效果预览图（尚未写入游戏目录），用于核查各面贴图、比例与配色是否符合预期」**。
+- 固定附带一段简明 **「下一步可选操作（直接发指令即可）」**：
+  - **确认导出**：回复「确认部署」→ 立即导出 4K DX9 `.dds` 与 `.blk` 到游戏 `UserSkins` 目录（游戏内按 `Alt + F9` 热重载）。
+  - **局部微调示例**：
+    - 调整部位/补图：如「把图 2 放到车尾引擎盖，让我局内随时看到」「左翼立绘再放大 20%」
+    - 调整色温/明暗：如「整车底色提亮一点」「把车尾色调改暖」
+    - 切换漆面质感：如「换成高光冰瓷清漆 / 换成写实哑光 / 换成糖果清漆」
+
+*(Note: `resources/handbook.html` contains an optional advanced visual slot mapper & PBR simulator; only mention it lightly when a user asks for visual controls, never force it into the normal chat flow.)*
+
+---
 
 ## Step 0: Environment Preflight (Zero Hardcoded Paths)
 
@@ -21,13 +52,14 @@ python ./scripts/wt_env.py --doctor
 ## Step 1: Confirm Target Vehicle & Design Style/Palette (Image-Driven or Menu Pick)
 
 1. Identify the **exact War Thunder unit ID** (distinguish variants such as `it_freccia` vs `it_freccia_hitfist_ows`) and its internal `"model"` name inside `tankmodels/<unit_id>.blk` or `flightmodels/<unit_id>.blk`.
-2. **Mode A — Player Provides 1–4 Reference Images (Image-Driven Auto Design, Preferred when images are given)**:
-   - Run [analyze_ref_style.py](./scripts/analyze_ref_style.py) or [make_concept_board.py](./scripts/make_concept_board.py) with `--style auto --pbr-preset auto`:
+2. **Mode A — Player Provides 1–6 Reference Images (Image-Driven Auto Design + Palette Anchoring)**:
+   - Run [analyze_ref_style.py](./scripts/analyze_ref_style.py) or [make_concept_board.py](./scripts/make_concept_board.py) with `--style auto --pbr-preset auto` (pass `--palette-anchor 1` / `--decal-only img2.jpg` / `--ref-labels "车体左面" "车尾引擎盖"` when multiple images or zone assignments are given):
      ```powershell
-     python ./scripts/make_concept_board.py --ref img1.jpg [img2.jpg ...] --style auto --pbr-preset auto --out concept_board.png
+     python ./scripts/make_concept_board.py --ref img1.jpg img2.jpg --palette-anchor auto --ref-labels "主色调+车体左面" "车尾引擎盖" --style auto --pbr-preset auto --out concept_board.png
      ```
-   - Automatically analyzes visual DNA (brightness, saturation, warm/cool balance, dark ratio, edge complexity) in CIELAB/HSV, assigns **5 vehicle-ready engineering color roles** (`primary_base`, `secondary_panel`, `dark_frame`, `accent_stripe`, `trim_highlight` — automatically avoiding portrait skin tones on main armor) + **4-layer wheel/tire colors**, calibrates `edge_col`, recommends **Top-3 (Style × PBR) proposals (A/B/C)**, renders the `1920×1080` concept board, and saves `*_blueprint.json`.
-   - Present the board & Top-3 proposals to the user so they can accept Plan A, switch to B/C, or override with any custom Style × PBR combination while keeping the image-derived palette.
+   - Automatically detects multi-image color divergence (`multi_image_analysis.has_conflict` in CIELAB $\Delta E$ / brightness / warm-cool clash): if conflicting palettes are detected and no explicit anchor was set, it **automatically locks Image 1 as the palette anchor** and keeps extra images decal-only so the vehicle base paint never turns muddy.
+   - Assigns **5 vehicle-ready engineering color roles** + **4-layer wheel/tire colors**, recommends **Top-3 (Style × PBR) proposals (A/B/C)**, renders the `1920×1080` concept board (with per-image placement badges), and saves `*_blueprint.json`.
+   - Present the Stage B Confirmation Card so the user can accept Plan A, switch to B/C, change the palette anchor, or adjust zone placements.
    - If dense watermarks are present in a reference image, state this objectively and offer 3 options (use image palette for original styled livery / swap with clean artwork / proceed with original image).
 3. **Mode B — Menu Pick (When no image is provided or user wants a specific genre)**:
    - Query `python ./scripts/wt_skin_toolkit.py --list-styles` and offer the **8 Livery Styles × 12 PBR Surface Finishes** (96 free combinations):
@@ -58,30 +90,29 @@ Use `dsh-blender` MCP (`blender_run(action="submit", kind="headless", engine="CY
 - Bake 3-channel physical masks (`body_phys_msk.png`: `R`=matte rubber/fabric, `G`=forged metal hub, `B`=mirror chrome rings/trim).
 - See [blender_3d_pitfalls.md](./references/blender_3d_pitfalls.md) for all Blender & GPU gotchas.
 
-## Step 5: Multi-Zone PBR `_n.dds` Synthesis & DX9 Export
+## Step 5: Multi-Zone PBR Synthesis & 6-View Preview (Before Game Deployment)
 
 Import [wt_skin_toolkit.py](./scripts/wt_skin_toolkit.py) in your compose script:
 1. Isolate UVs:
    - Ground: `isolate_projection_masks()` (mirrors + wheel/hub bleed).
-   - Aircraft: `isolate_aircraft_projection_masks()` (6 zones: Top Planform, Bottom Belly, Left/Right Tails, Left/Right Fuselage + mechanical bay/nozzle protection `air_mech_protect.png`), multiply aviation seams via `extract_aircraft_panel_lines()`, and blend native `raw_c` back inside `air_mech_protect.png` (gear bays & exhaust nozzles).
-2. Super-resolve textures matching each slot's native aspect ratio (Ground: Body `4096²`, Turret `4096²` for 1:1 MBTs or `4096×2048` for 2:1 vehicles, Gun & Addons `2048²`/`2048×1024`; Aircraft: Airframe `4096²` or `8192²`) and composite 3D AO + high-frequency micro-rivets + edge bevels via `apply_3d_ao_and_edge(..., preset=bp["pbr_calibrated"])`.
-3. Reconstruct `_n.dds` from unpacked `*_n_normal.png` via `build_normal_dds_from_preset(..., preset=bp["pbr_calibrated"], mech_preserve_mask=...)`.
-4. Coordinate secondary/external textures:
-   - Ground: generate role-matched accessories (canvas bags, ammo boxes, jerrycans, MGs, tracks) and national camo-tile fallback (`us_camo_olive*` etc.) via `generate_ground_accessory_textures()`, while protecting `net_*` / `optic_glass*` cutouts (skip or preserve original Alpha via `write_dx9_dds(..., alpha_mask=...)`).
-   - Aircraft: generate matching pylons/drop tanks/pods via `generate_aircraft_store_textures()` and enable `clean_air_detail=True` in `write_skin_blk()` to remove stock metallic scratch tiling (`aircraft_normal_detail_n*` / `aircraft_metal_detail_c*`).
-5. Export classic 128-byte DX9 `A8R8G8B8` DDS via `write_dx9_dds(..., vehicle_type="ground"|"air", alpha_mask=...)` and generate `<unit_id>.blk` (plus optional variant BLKs) via `write_skin_blk(..., block_type="both" if parsed["uses_set_tex"] else "replace_tex", use_camo_param=parsed["uses_camo_param"])`.
+   - Aircraft: `isolate_aircraft_projection_masks()` (6 zones: Top Planform, Bottom Belly, Left/Right Tails, Left/Right Fuselage + mechanical bay/nozzle protection `air_mech_protect.png`), preserve aviation seams via pure normal-map seams or `extract_aircraft_panel_lines()`, and blend native `raw_c` back inside `air_mech_protect.png`.
+2. Super-resolve textures matching each slot's native aspect ratio (Ground: Body `4096²`, Turret `4096²` for 1:1 MBTs or `4096×2048` for 2:1 vehicles, Gun & Addons `2048²`/`2048×1024`; Aircraft: Airframe `4096²` or `8192²`) and composite 3D AO + micro-rivets + edge bevels via `apply_3d_ao_and_edge(..., preset=bp["pbr_calibrated"])`.
+3. Save final preview PNGs to workspace `final_png/` and run [render_wt_6view.py](./scripts/render_wt_6view.py) inside Blender GPU (`--gloss` for polished/metallic skins):
+   ```powershell
+   blender -b --python ./scripts/render_wt_6view.py -- --profile <vehicle_profile.json> --final-dir <final_png_dir> --out-dir <render_dir> --out-blend <inspect.blend> --gloss
+   ```
+4. Inspect the rendered `3×2` contact sheet and close-up angles with `read_file` to fix any defects (zero white bleed on tire lugs, zero wheel/hub UV bleed, zero leading-edge bleed, zero mirrored text).
+5. Present the Stage C **6-View Preview + Refinement Menu** to the user **without writing to `UserSkins` yet** (unless the user explicitly requested direct deployment).
+
+## Step 6: Confirmed DX9 Deployment to `UserSkins` & Hot-Reload
+
+Once the user confirms satisfaction with the 6-view preview (or requests immediate export):
+1. Reconstruct `_n.dds` from unpacked `*_n_normal.png` via `build_normal_dds_from_preset(..., preset=bp["pbr_calibrated"], mech_preserve_mask=...)`.
+2. Coordinate secondary/external textures:
+   - Ground: `generate_ground_accessory_textures()` + national camo-tile fallback (`us_camo_olive*` etc.), while protecting `net_*` / `optic_glass*` cutouts (`alpha_mask=...`).
+   - Aircraft: `generate_aircraft_store_textures()` + `clean_air_detail=True` in `write_skin_blk()`.
+3. Export ONLY clean `.dds` (128-byte classic DX9 `A8R8G8B8`) and `.blk` files into `UserSkins/<skin_folder>/` — **never copy preview PNGs or concept boards into `UserSkins`**.
+4. Remind the user to select the skin in War Thunder's hangar and press `Alt + F9` to hot-reload (and that any future tweaks can still be done anytime via chat).
 - Ground format & 12-preset reference: [wt_dds_pbr_spec.md](./references/wt_dds_pbr_spec.md)
 - Aircraft/Helicopter empirically calibrated guide: [aircraft_dds_spec.md](./references/aircraft_dds_spec.md)
-
-## Step 6: BBox-Adaptive 6-View Verification & Delivery
-
-Run [render_wt_6view.py](./scripts/render_wt_6view.py) inside Blender GPU (`--gloss` for polished/metallic skins):
-```powershell
-blender -b --python ./scripts/render_wt_6view.py -- --profile <vehicle_profile.json> --final-dir <final_png_dir> --out-dir <render_dir> --out-blend <inspect.blend> --gloss
-```
-Inspect the rendered `3×2` contact sheet and close-up angles with `read_file` before handoff:
-- Zero white bleed on top tire lugs, zero wheel/hub UV bleed;
-- Clean readable text with no mirror reversal or grille/box occlusion;
-- Remind the user to press `Alt + F9` in the War Thunder hangar to hot-reload.
-
-For an interactive visual walkthrough, local drag-and-drop image color analyzer, style mixer, and live PBR simulator, open [resources/handbook.html](./resources/handbook.html).
+- *(Optional advanced visual tool for users who want interactive drag-and-drop slot planning or a live PBR shader simulator: [resources/handbook.html](./resources/handbook.html).)*
