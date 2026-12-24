@@ -7,7 +7,7 @@ description: >-
 
 # War Thunder 3D Precision Custom Skin Pipeline (`wt-custom-skin`)
 
-End-to-end workflow for building high-precision War Thunder `UserSkins` from native LOD 0 3D models via **Image-Driven Style & Palette Derivation (`analyze_ref_style.py`)** + `wt-unpack` + Blender 4.x Cycles GPU + **8 Livery Styles × 10 Declarative PBR Presets** + classic DX9 `A8R8G8B8` DDS export.
+End-to-end workflow for building high-precision War Thunder `UserSkins` from native LOD 0 3D models via **Image-Driven Style & Palette Derivation (`analyze_ref_style.py`)** + `wt-unpack` + Blender 4.x Cycles GPU + **8 Livery Styles × 12 Declarative PBR Presets** + classic DX9 `A8R8G8B8` DDS export.
 
 ## Step 0: Environment Preflight (Zero Hardcoded Paths)
 
@@ -30,13 +30,13 @@ python ./scripts/wt_env.py --doctor
    - Present the board & Top-3 proposals to the user so they can accept Plan A, switch to B/C, or override with any custom Style × PBR combination while keeping the image-derived palette.
    - If dense watermarks are present in a reference image, state this objectively and offer 3 options (use image palette for original styled livery / swap with clean artwork / proceed with original image).
 3. **Mode B — Menu Pick (When no image is provided or user wants a specific genre)**:
-   - Query `python ./scripts/wt_skin_toolkit.py --list-styles` and offer the **8 Livery Styles × 10 PBR Surface Finishes** (80 free combinations):
+   - Query `python ./scripts/wt_skin_toolkit.py --list-styles` and offer the **8 Livery Styles × 12 PBR Surface Finishes** (96 free combinations):
      - **8 Livery Styles**: `itasha_clean`, `astral_elegance`, `cyber_mecha`, `racing_livery`, `splinter_camo`, `historical_realistic`, `stealth_blackgold`, `bare_metal_ace`.
      - **12 PBR Surface Finishes**: `gloss_porcelain`, `gloss_metallic`, `candy_clearcoat`, `ceramic_pastel`, `air_itasha_silk` (空战丝缎痛机), `air_stealth_ram` (五代机吸波隐身), `anodized_titanium`, `bare_aluminum`, `tactical_satin`, `carbon_stealth`, `weathered_matte`, `desert_dusty`.
 
 ## Step 2: Single-Command Unpack, 3D Diagnostic & Pre-Bake
 
-Run [prep_wt_vehicle.py](./scripts/prep_wt_vehicle.py) to unpack LOD 0 glTF + raw textures, auto-parse `UserSkins/template_<unit>/<unit>.blk` if present (capturing exact `_c`/`_a` suffix, `from` prefixes, and external pylon/drop-tank/missile slots), group **all** material slots (excluding canopy glass/cockpit/flame on aircraft), render a vehicle-type-specific 4-view reference sheet (Top Planform + Bottom Belly for aircraft), measure UV mirror overlap, auto-cluster wheel axles (ground) or pre-bake 6 aircraft zone masks + `air_mech_protect.png` (air), pre-bake 4K 3D AO & edge bevels, and emit `vehicle_profile.json`:
+Run [prep_wt_vehicle.py](./scripts/prep_wt_vehicle.py) to unpack LOD 0 glTF + raw textures, auto-parse `UserSkins/template_<unit>/<unit>.blk` if present (handling both `replace_tex` and `set_tex` blocks, exact `_c`/`_a` suffix, multi-addon armor `*_add`/`*_trophy`/`*_sep*`, national camo-tile fallback, ground accessories, alpha-sensitive `net_*`/`optic_glass*`, and aircraft pylon/drop-tank slots), group **all** material slots, render a vehicle-type-specific 4-view reference sheet, measure UV mirror overlap, auto-cluster wheel axles + pre-bake native-aspect 4K/2K 3D AO & edge bevels for body/turret/gun/addons (ground) or pre-bake 6 aircraft zone masks + `air_mech_protect.png` (air), and emit `vehicle_profile.json`:
 ```powershell
 python ./scripts/prep_wt_vehicle.py --unit <unit_id> --model <model_name> --vehicle-type ground
 python ./scripts/prep_wt_vehicle.py --unit <unit_id> --model <model_name> --vehicle-type air [--template-dir <UserSkins/template_unit>]
@@ -64,10 +64,12 @@ Import [wt_skin_toolkit.py](./scripts/wt_skin_toolkit.py) in your compose script
 1. Isolate UVs:
    - Ground: `isolate_projection_masks()` (mirrors + wheel/hub bleed).
    - Aircraft: `isolate_aircraft_projection_masks()` (6 zones: Top Planform, Bottom Belly, Left/Right Tails, Left/Right Fuselage + mechanical bay/nozzle protection `air_mech_protect.png`), multiply aviation seams via `extract_aircraft_panel_lines()`, and blend native `raw_c` back inside `air_mech_protect.png` (gear bays & exhaust nozzles).
-2. Super-resolve textures (Ground: Body `4096²`, Turret `4096×2048`, Gun `2048×1024`; Aircraft: Airframe `4096²` or `8192²`) and composite 3D AO + high-frequency micro-rivets + edge bevels via `apply_3d_ao_and_edge(..., preset=bp["pbr_calibrated"])`.
+2. Super-resolve textures matching each slot's native aspect ratio (Ground: Body `4096²`, Turret `4096²` for 1:1 MBTs or `4096×2048` for 2:1 vehicles, Gun & Addons `2048²`/`2048×1024`; Aircraft: Airframe `4096²` or `8192²`) and composite 3D AO + high-frequency micro-rivets + edge bevels via `apply_3d_ao_and_edge(..., preset=bp["pbr_calibrated"])`.
 3. Reconstruct `_n.dds` from unpacked `*_n_normal.png` via `build_normal_dds_from_preset(..., preset=bp["pbr_calibrated"], mech_preserve_mask=...)`.
-4. For aircraft, also generate matching pylons/drop tanks/pods via `generate_aircraft_store_textures()` and enable `clean_air_detail=True` in `write_skin_blk()` to remove stock metallic scratch tiling (`aircraft_normal_detail_n*` / `aircraft_metal_detail_c*`).
-5. Export classic 128-byte DX9 `A8R8G8B8` DDS via `write_dx9_dds(..., vehicle_type="ground"|"air")` and generate `<unit_id>.blk` (plus optional variant BLKs) via `write_skin_blk()`.
+4. Coordinate secondary/external textures:
+   - Ground: generate role-matched accessories (canvas bags, ammo boxes, jerrycans, MGs, tracks) and national camo-tile fallback (`us_camo_olive*` etc.) via `generate_ground_accessory_textures()`, while protecting `net_*` / `optic_glass*` cutouts (skip or preserve original Alpha via `write_dx9_dds(..., alpha_mask=...)`).
+   - Aircraft: generate matching pylons/drop tanks/pods via `generate_aircraft_store_textures()` and enable `clean_air_detail=True` in `write_skin_blk()` to remove stock metallic scratch tiling (`aircraft_normal_detail_n*` / `aircraft_metal_detail_c*`).
+5. Export classic 128-byte DX9 `A8R8G8B8` DDS via `write_dx9_dds(..., vehicle_type="ground"|"air", alpha_mask=...)` and generate `<unit_id>.blk` (plus optional variant BLKs) via `write_skin_blk(..., block_type="both" if parsed["uses_set_tex"] else "replace_tex", use_camo_param=parsed["uses_camo_param"])`.
 - Ground format & 12-preset reference: [wt_dds_pbr_spec.md](./references/wt_dds_pbr_spec.md)
 - Aircraft/Helicopter empirically calibrated guide: [aircraft_dds_spec.md](./references/aircraft_dds_spec.md)
 

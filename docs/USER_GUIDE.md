@@ -51,7 +51,7 @@ python "$env:USERPROFILE\.gemini\config\plugins\wt-custom-skin\skills\wt-custom-
 
 ---
 
-## 二、两种选风方式：以图定调 & 8×10 自由菜单
+## 二、两种选风方式：以图定调 & 8×12 自由菜单
 
 ### 方式 A：以图定调（推荐 · 玩家直接提供 1–4 张参考图）
 
@@ -62,7 +62,7 @@ python "$env:USERPROFILE\.gemini\config\plugins\wt-custom-skin\skills\wt-custom-
 
 > 也可打开可视化手册 [`handbook.html`](../skills/wt-custom-skin/resources/handbook.html)，在顶部 **“以图定调”** 框内直接拖入本地图片，0.1 秒离线预览派生的 5 角色色卡、材质球效果并一键复制对话指令。
 
-### 方式 B：菜单点选与自由混搭（8 流派 × 10 材质 = 80 种组合）
+### 方式 B：菜单点选与自由混搭（8 流派 × 12 材质 = 96 种组合）
 
 制作前可任选一套 **涂装构图流派（决定整车图案、几何线与布局）**，并沿用其推荐材质或自由混搭任意一套 **PBR 漆面材质（决定反光抛光度、金属度与旧化强度）**。
 
@@ -119,8 +119,11 @@ python "$env:USERPROFILE\.gemini\config\plugins\wt-custom-skin\skills\wt-custom-
 ### 场景 4：无损一键切换已有涂装的漆面材质
 > “保留当前构图不变，把整车漆面从 `tactical_satin` 切换为 `candy_clearcoat`（或 `carbon_stealth`），重新合成 `_n.dds` 并刷新。”
 
-### 场景 5：专项精修轮胎与轮毂（轮式车 / 步战车）
-> “把轮胎和轮毂也优化一下：轮胎保持纯黑低反光橡胶（不要胎顶泛白），轮毂做暗金/冰蓝金属盘配镜面外唇环。”
+### 场景 5：现代复杂主战坦克（多附加装甲 / 配件统一 / 镂空网兜保护）与轮组精修
+> “给 M1A2 SEP2 Trophy（或 M1A2 SEP3 / OF-40 MTCA）做全套涂装，附加反应装甲、主动防御与推土铲同步上色，炮塔储物包/弹药箱/机枪/履带按角色配色，同时把国家底纹迷彩替换成同色基底，保持网兜镂空不穿帮。”
+
+- **现代陆战专项增强（v1.4）**：自动解析 `template_<unit>/<unit>.blk` 中的 `replace_tex` 与 `set_tex`（含 `param:t="camo_skin_tex"`）；自动识别并按原生宽高比烘焙 `4096×4096` 1:1 炮塔及 `*_add` / `*_trophy` / `*_sep*` / `*_blade` 附加装甲 2K AO；自动生成布包（哑光织物）、弹药箱/油桶（车身同色）、机枪（枪金属）、履带（哑光深钢）与国家平铺迷彩兜底块（`us_camo_olive*` 等，杜绝小零件漏绿）；对 `net_*` 炮塔铁丝网兜与 `optic_glass*` 光学镜片保留原生镂空 Alpha 通道，不因全局 `Alpha=0` 导致透明网兜变实心块。
+- **轮式车专项**：支持轮胎纯黑哑光橡胶（3D 径向轮轴包覆，零胎顶泛白）+ 锻造金属轮盘 + 撞色外唇环精修。
 
 ### 场景 6：制作空战飞机 / 直升机涂装（已按真机样本全面优化）
 > “用空战模式帮我做一个 F/A-18D（或 F-2A / JAS-39C / Su-30SM2）的自定义涂装，流派选 `itasha_clean`（或 `splinter_camo`），材质选 `air_itasha_silk`（或 `air_stealth_ram`），开启去全局划痕细节并同步配套挂架与副油箱。”
@@ -149,7 +152,7 @@ python .\wt_env.py --doctor
 # 2. 以玩家参考图自动分析视觉 DNA、派生 5 角色整车配色与 Top-3 方案蓝图
 python .\analyze_ref_style.py --ref reference.jpg --out-json design_blueprint.json
 
-# 3. 查看全部 8 套涂装流派与 10 套 PBR 材质预设（可追加 --json）
+# 3. 查看全部 8 套涂装流派与 12 套 PBR 材质预设（可追加 --json）
 python .\wt_skin_toolkit.py --list-styles
 
 # 4. 单命令拆包 LOD 0 + 材质槽分组 + UV 重叠检测 + 轮轴测算 + 4K AO 烘焙

@@ -298,9 +298,11 @@ def _run_blender_inner(args):
         return None, []
 
     secondary_air_groups = {}
+    ground_addon_groups = {}
+    ground_accessory_groups = {}
+    alpha_sensitive_groups = {}
+
     if is_air:
-        # On modern & WWII aircraft, the main airframe prefix is usually the model name (e.g. f_35a, f2a, jas39c),
-        # NOT 'body'/'fuselage'. Pick the largest non-glass/non-cockpit/non-store texture group.
         store_kw = ("pylon", "drop_tank", "missile", "pod", "launcher", "bomb", "rocket")
         best_k, best_faces = None, -1
         for k, slots in slot_groups.items():
@@ -322,6 +324,23 @@ def _run_blender_inner(args):
         body_key, body_slots = _find_ground_group(["body", "hull", "fuselage"], fallback_idx=0)
         turret_key, turret_slots = _find_ground_group(["turret"])
         gun_key, gun_slots = _find_ground_group(["gun", "cannon"])
+
+        primary_keys = {body_key, turret_key, gun_key}
+        acc_kw = ("bag_", "bag_roll", "water_barrel", "gas_jerrycan", "ammo_box", "mg_browning", "mg_m240",
+                  "mg_l37", "mg_mount", "phys_track", "attch_", "smooth_barrel")
+        alpha_kw = ("net_", "optic_glass", "glass")
+        for k, slots in slot_groups.items():
+            if k in primary_keys or k == "untextured":
+                continue
+            kl = k.lower()
+            fsum = sum(mat_stats[si][0] for si in slots if si in mat_stats)
+            if any(ak in kl for ak in alpha_kw):
+                alpha_sensitive_groups[k] = {"slots": slots, "faces": fsum}
+            elif any(ak in kl for ak in acc_kw):
+                ground_accessory_groups[k] = {"slots": slots, "faces": fsum}
+            else:
+                # Additional armor packages: *_add, *_trophy, *_sep*, *_era*, *_blade*, secondary *_turret*, *_mg*
+                ground_addon_groups[k] = {"slots": slots, "faces": fsum}
 
     body_suffix = (template_info["albedo_suffix"] if template_info else slot_suffixes.get(body_key, "c"))
 
@@ -568,15 +587,42 @@ def _run_blender_inner(args):
                 Image.fromarray(np.clip(mech * 255.0, 0, 255).astype(np.uint8), 'L').save(str(p_mech))
                 air_zone_masks["air_mech_protect"] = str(p_mech)
 
+    def _aspect_bake_size(slots_list, max_w=4096):
+        """Auto-match native texture aspect ratio (1:1 -> 4096x4096 for M1A2 turrets/addons, 2:1 -> 4096x2048 for T-80/Freccia)."""
+        for si in slots_list:
+            m = main_obj.material_slots[si].material if si < len(main_obj.material_slots) else None
+            if m and m.use_nodes:
+                for n in m.node_tree.nodes:
+                    if n.type == 'TEX_IMAGE' and n.image and n.image.size[0] > 0 and n.image.size[1] > 0:
+                        w0, h0 = n.image.size[0], n.image.size[1]
+                        if w0 >= h0 * 1.6:
+                            return (max_w, max_w // 2)
+                        elif h0 >= w0 * 1.6:
+                            return (max_w // 2, max_w)
+                        return (max_w, max_w)
+        return (max_w, max_w)
+
     if turret_slots and not args.skip_ao:
         tset = set(turret_slots)
-        bake_emit(create_submesh("t_ao", tset), ao_b, 4096, 2048, out_dir / "turret_3d_ao.png", samples=args.ao_samples, margin=12, is_gray=True)
-        bake_emit(create_submesh("t_ed", tset), edge_b, 4096, 2048, out_dir / "turret_edge.png", samples=1, margin=8, is_gray=True)
+        tw, th = _aspect_bake_size(turret_slots, max_w=4096)
+        bake_emit(create_submesh("t_ao", tset), ao_b, tw, th, out_dir / "turret_3d_ao.png", samples=args.ao_samples, margin=12, is_gray=True)
+        bake_emit(create_submesh("t_ed", tset), edge_b, tw, th, out_dir / "turret_edge.png", samples=1, margin=8, is_gray=True)
 
     if gun_slots and not args.skip_ao:
         gset = set(gun_slots)
-        bake_emit(create_submesh("g_ao", gset), ao_b, 1024, 1024, out_dir / "gun_3d_ao.png", samples=args.ao_samples, margin=8, is_gray=True)
-        bake_emit(create_submesh("g_ed", gset), edge_b, 1024, 1024, out_dir / "gun_edge.png", samples=1, margin=6, is_gray=True)
+        gw, gh = _aspect_bake_size(gun_slots, max_w=2048)
+        bake_emit(create_submesh("g_ao", gset), ao_b, gw, gh, out_dir / "gun_3d_ao.png", samples=args.ao_samples, margin=8, is_gray=True)
+        bake_emit(create_submesh("g_ed", gset), edge_b, gw, gh, out_dir / "gun_edge.png", samples=1, margin=6, is_gray=True)
+
+    if not is_air and ground_addon_groups and not args.skip_ao:
+        for addon_k, info in ground_addon_groups.items():
+            if info["faces"] < 200:
+                continue
+            aset = set(info["slots"])
+            aw, ah = _aspect_bake_size(info["slots"], max_w=2048)
+            safe_k = re.sub(r'[^a-zA-Z0-9_]+', '_', addon_k)
+            bake_emit(create_submesh(f"a_ao_{safe_k}", aset), ao_b, aw, ah, out_dir / f"addon_{safe_k}_3d_ao.png", samples=args.ao_samples, margin=10, is_gray=True)
+            bake_emit(create_submesh(f"a_ed_{safe_k}", aset), edge_b, aw, ah, out_dir / f"addon_{safe_k}_edge.png", samples=1, margin=6, is_gray=True)
 
     profile = {
         "unit_id": args.unit,
@@ -600,6 +646,9 @@ def _run_blender_inner(args):
             "gun": {"prefix": gun_key, "slots": gun_slots},
         },
         "secondary_air_groups": secondary_air_groups,
+        "ground_addon_groups": ground_addon_groups,
+        "ground_accessory_groups": ground_accessory_groups,
+        "alpha_sensitive_groups": alpha_sensitive_groups,
         "air_zone_masks": air_zone_masks,
         "template_blk_info": template_info,
         "slot_groups": slot_groups,

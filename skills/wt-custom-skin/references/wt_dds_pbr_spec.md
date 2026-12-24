@@ -48,7 +48,7 @@ Each preset defines `(R=Smoothness, B=Metallic)` for 8 physical zones plus `ao_b
 
 ## 4. Built-In 8 Livery Composition Styles (`wt_skin_toolkit.LIVERY_STYLES`)
 
-Any livery style can be combined with its recommended PBR preset or mixed freely with any of the 10 PBR presets via `resolve_style_combo(style, pbr_preset)`:
+Any livery style can be combined with its recommended PBR preset or mixed freely with any of the 12 PBR presets via `resolve_style_combo(style, pbr_preset)`:
 
 | Style ID | 中文名称 | 默认推荐 PBR | 可选混搭 PBR | 核心视觉特征 |
 | :--- | :--- | :---: | :--- | :--- |
@@ -63,9 +63,28 @@ Any livery style can be combined with its recommended PBR preset or mixed freely
 
 ---
 
-## 5. Recommended Super-Resolution Targets
+## 5. Recommended Super-Resolution Targets (Aspect-Ratio Preserving)
 
-- **Body**: `4096 × 4096` (65,536 KB DX9 DDS)
-- **Turret**: `4096 × 2048` (32,768 KB DX9 DDS)
-- **Main Gun**: `2048 × 1024` (8,192 KB) or `1024 × 1024` (4,096 KB)
-- **Roof MG / Attachments**: `1024 × 512` (2,048 KB)
+Always match the native texture aspect ratio of each slot (auto-computed by `prep_wt_vehicle.py`'s `_aspect_bake_size()`):
+- **Body (`*_body`)**: `4096 × 4096` (65,536 KB DX9 DDS)
+- **Turret (`*_turret`)**: `4096 × 4096` (1:1 Western MBTs such as M1A2 SEP/SEP2/SEP3) or `4096 × 2048` (2:1 Soviet/IFV models such as T-80UD / Freccia)
+- **Armor Addons (`*_body_add`, `*_turret_add`, `*_trophy`, `*_sep*`, `*_blade`)**: `2048 × 2048` (1:1) or `2048 × 1024` (2:1), pre-baked with per-addon AO & edge maps (`addon_<key>_3d_ao.png`, `addon_<key>_edge.png`)
+- **Main Gun (`*_gun`)**: `2048 × 1024` (8,192 KB) or `2048 × 2048` / `1024 × 1024` matching native aspect
+- **Roof MG / Accessories (`bag_*`, `ammo_box*`, `water_barrel*`, `mg_*`, `phys_track*`)**: `1024 × 1024` or `1024 × 512`
+
+---
+
+## 6. Modern Multi-Addon MBT Calibration (M1A2 SEP / SEP2 Trophy / SEP3 / OF-40 MTCA)
+
+Empirical analysis of complex top-tier MBT community skins reveals 5 mandatory engineering patterns:
+
+1. **Multi-Addon Armor Coverage (`ground_addon_groups`)**:
+   - Modern MBTs carry 5–8 armor texture groups (`*_body_add`, `*_turret_add`, `*_sep`, `*_sep2`, `*_sep3_add`, `*_trophy`, `*_era*`, `*_blade`, RWS mounts). Always parse `template_<unit>/<unit>.blk` via `parse_template_blk()` and inspect `ground_addon_groups` in `vehicle_profile.json` so ERA blocks, APS pods, and dozer blades match the hull & turret seamlessly.
+2. **National Tiled Camo Fallback Override (`camo_tile_slots`)**:
+   - Small brackets, bolts, and unmapped sub-parts fall back to national tiled camo (`us_camo_olive*`, `it_camo_olive_green*`, `ussr_camo_*`, etc.). Replace these slots with a clean 256×256 theme-colored DX9 tile (`alpha_val=255`) via `generate_ground_accessory_textures(..., camo_tile_slots=...)` so zero stock military green leaks through.
+3. **Role-Matched Accessory Coordination (`generate_ground_accessory_textures()`)**:
+   - Coordinate external bags/canvas rolls (`bag_*`, `roll_*`: matte fabric `R=rubber`), ammo boxes/barrels/jerrycans/MG mounts (`ammo_box*`, `water_barrel*`, `gas_jerrycan*`, `mg_mount*`: body paint), machine guns (`mg_browning_m2hb`, `mg_m240`: gunmetal), and physical tracks (`phys_track*`: matte dark steel).
+4. **Mandatory Alpha Cutout Preservation (`net_*` & `optic_glass*`)**:
+   - Wire turret-basket nets (`net_c_c*`, `net_f_c*`, `net_l_c*`), camouflage nets, and optic lenses (`optic_glass*`) store cutout transparency in their Alpha channel (`A[0..255]`). **Never** force `Alpha=0` on these slots. Either skip replacing them or pass their native Alpha array into `write_dx9_dds(..., alpha_mask=orig_alpha)`.
+5. **`set_tex` + `replace_tex` + `camo_skin_tex` Dual-Block Compatibility**:
+   - Many modern MBT templates bind primary/addon armor via `set_tex{ from:t="..."; to:t="..."; param:t="camo_skin_tex" }` while keeping `_n*` and national `_camo_*` tiles in `replace_tex{}`. Use `write_skin_blk(..., block_type="both", use_camo_param=parsed["uses_camo_param"])` when `parsed["uses_set_tex"]` is `True`.

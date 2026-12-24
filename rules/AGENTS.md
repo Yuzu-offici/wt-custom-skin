@@ -3,8 +3,9 @@
 When creating or modifying War Thunder `UserSkins` through the `wt-custom-skin` plugin, enforce these non-negotiable rules:
 
 1. **DX9 `A8R8G8B8` Only**: Never export `DX10` extended-header DDS (e.g., `BC7_UNORM`) for War Thunder `UserSkins`. Always use 128-byte classic DX9 `A8R8G8B8` (`BGRA` memory order) via `wt_skin_toolkit.write_dx9_dds()`.
-2. **Ground vs. Air Alpha & Real Suffix Detection**:
-   - Ground vehicles (`ground`): `_c.dds` MUST set `Alpha=0` (100% custom skin, prevents default tiled camouflage bleed).
+2. **Ground vs. Air Alpha, Cutout Preservation & Real Suffix Detection**:
+   - Ground vehicles (`ground`): armor `_c.dds` MUST set `Alpha=0` (100% custom skin, prevents default tiled camouflage bleed). **Exception**: cutout meshes (`net_*`, camouflage nets) and `optic_glass*` carry native transparency in Alpha — never force `Alpha=0` on them; either skip replacing them or pass original Alpha via `write_dx9_dds(..., alpha_mask=...)`.
+   - Complex modern MBTs (`*_add`, `*_trophy`, `*_sep*`, `*_blade`): always parse `template_<unit>/<unit>.blk` (`parse_template_blk()`) to cover multi-addon armor, national camo-tile fallback (`us_camo_olive*` etc.), role-matched accessories (`generate_ground_accessory_textures()`), and `set_tex` / `param:t="camo_skin_tex"` blocks (`write_skin_blk(..., block_type="both")`).
    - Aircraft/helicopters (`air`): Albedo DDS MUST set `Alpha=255`. **Never hardcode `_a*` for modern jets**: modern aircraft (F/A-18, F-35, JAS-39, Su-30, F-2A, etc.) use `*_c*` + `*_n*` (only legacy WWII aircraft use `*_a*`). Always resolve exact `from` prefixes & suffixes from `template_<unit>/<unit>.blk` (`parse_template_blk()`) or `vehicle_profile.json`.
 3. **Always Replace `_n.dds` (and Clear Aircraft Global Scratch Details)**:
    - Never ship a custom Albedo paired with the game's default `_n` (causes dirty oil/scratch blotches under sunlight). Reconstruct `_n.dds` from unpacked `*_n_normal.png` using `build_normal_dds_from_preset()`.

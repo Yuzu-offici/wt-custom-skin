@@ -63,13 +63,13 @@
         <div class="space-y-1.5 min-w-0">
           <div class="flex flex-wrap items-center gap-2">
             <span class="px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">ANTIGRAVITY PLUGIN</span>
-            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--muted-foreground)]">wt-custom-skin v1.3</span>
-            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--success)]">Ground &amp; Air Pro · 8×12</span>
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--muted-foreground)]">wt-custom-skin v1.4</span>
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--success)]">MBT &amp; Air Pro · 8×12</span>
             <button id="theme-toggle" class="hidden px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] cursor-pointer">切换明/暗主题</button>
           </div>
           <h1 class="text-xl sm:text-2xl font-bold tracking-tight">战争雷霆 3D 高精度载具涂装插件可视化手册</h1>
           <p class="text-sm text-[var(--muted-foreground)]">
-            零硬编码自动探测 → 8 套涂装流派 × 10 套 PBR 漆面自由混搭 → 单命令拆包与 3D 诊断 → Cycles GPU 逐像素 4K 烘焙 → 经典 DX9 <code class="font-mono text-[var(--code-foreground)]">A8R8G8B8</code> 部署 → 自适应六视角质检。
+            零硬编码自动探测 → 以图定调 / 8 套涂装流派 × 12 套 PBR 漆面自由混搭 → 现代主战多附加装甲 &amp; 空战 6 区单命令拆包诊断 → Cycles GPU 逐像素 4K 烘焙 → 经典 DX9 <code class="font-mono text-[var(--code-foreground)]">A8R8G8B8</code> 部署 → 自适应六视角质检。
           </p>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full lg:w-auto shrink-0">
@@ -309,16 +309,16 @@
 └── skills/wt-custom-skin/
     ├── SKILL.md                   # 7 步端到端主手册
     ├── references/
-    │   ├── wt_dds_pbr_spec.md     # 陆战 DX9 + 10 套 PBR & 8 流派
-    │   ├── aircraft_dds_spec.md   # 空战 Alpha=255 + _dmg 规范
+    │   ├── wt_dds_pbr_spec.md     # 陆战 DX9 + 12 套 PBR + 现代主战多附加装甲规范
+    │   ├── aircraft_dds_spec.md   # 空战 Alpha=255 + 实机后缀/去划痕/挂架规范
     │   └── blender_3d_pitfalls.md # Blender GPU 与径向轮胎铁律
     ├── resources/handbook.html    # 离线/侧边栏双兼容交互手册
     └── scripts/
         ├── wt_env.py              # 自动探测 Steam/WT/Blender + --doctor
         ├── analyze_ref_style.py   # 以图定调：CIELAB 5 角色配色与 Top-3 推理
-        ├── prep_wt_vehicle.py     # 单命令拆包/诊断/轮轴/4K AO
-        ├── wt_skin_toolkit.py     # 8 流派 × 10 PBR + 蓝图读取 + DX9/BLK
-        ├── render_wt_6view.py     # 包围盒自适应 6 视角清漆渲染
+        ├── prep_wt_vehicle.py     # 单命令拆包/诊断/附加装甲&轮轴/空战6区/4K AO
+        ├── wt_skin_toolkit.py     # 8 流派 × 12 PBR + 配件/挂架 + DX9/set_tex/BLK
+        ├── render_wt_6view.py     # 包围盒自适应 6 视角清漆渲染（护透明网兜/座舱）
         └── make_concept_board.py  # 支持 --style auto 与多图联合展板</pre>
         </div>
 
@@ -331,7 +331,7 @@
             </div>
             <div class="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)]">
               <div class="font-mono font-semibold text-[var(--primary)]">wt_skin_toolkit.py --list-styles</div>
-              <p class="text-[var(--muted-foreground)] m-0 mt-1">查看全部 8 套涂装流派与 10 套 PBR 材质预设，提供 <code class="font-mono">resolve_style_combo</code>、<code class="font-mono">isolate_projection_masks</code> 与 DX9/BLK 写出。</p>
+              <p class="text-[var(--muted-foreground)] m-0 mt-1">查看全部 8 套涂装流派与 12 套 PBR 材质预设，提供 <code class="font-mono">parse_template_blk</code>、<code class="font-mono">generate_ground_accessory_textures</code>、<code class="font-mono">isolate_projection_masks</code> 与 DX9/BLK 写出。</p>
             </div>
             <div class="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)]">
               <div class="font-mono font-semibold text-[var(--primary)]">prep_wt_vehicle.py --unit &lt;id&gt;</div>

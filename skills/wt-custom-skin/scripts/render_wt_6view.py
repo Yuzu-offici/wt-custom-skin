@@ -70,20 +70,39 @@ def main():
 
     body_prefix = (prof.get("primary_groups", {}).get("body", {}).get("prefix") or "").lower()
     skip_glass_kw = ("glass", "canopy", "cockpit_glass", "flame", "afterburner", "hud")
+    skip_ground_alpha_kw = ("net_", "optic_glass", "glass", "camo_net", "camouflage_net")
+    matte_ground_acc_kw = ("bag_", "roll_", "fabric", "canvas", "phys_track", "track")
+    alpha_sensitive_prefixes = {
+        str(g.get("prefix") or "").lower()
+        for g in (prof.get("alpha_sensitive_groups") or {}).values()
+        if g.get("prefix")
+    }
 
     for slot in obj.material_slots:
         m = slot.material
         if not m or not m.use_nodes:
             continue
-        if is_air and any(gk in m.name.lower() for gk in skip_glass_kw):
+        m_low = m.name.lower()
+        if is_air and any(gk in m_low for gk in skip_glass_kw):
+            continue
+        if (not is_air) and (
+            any(gk in m_low for gk in skip_ground_alpha_kw)
+            or any(ap and ap in m_low for ap in alpha_sensitive_prefixes)
+        ):
             continue
         nt = m.node_tree
         matched_main = False
         is_body = False
+        is_matte_acc = any(mk in m_low for mk in matte_ground_acc_kw)
         for node in nt.nodes:
             if node.type == 'TEX_IMAGE' and node.image:
                 nm = node.image.name.lower()
                 if is_air and any(gk in nm for gk in skip_glass_kw):
+                    continue
+                if (not is_air) and (
+                    any(gk in nm for gk in skip_ground_alpha_kw)
+                    or any(ap and ap in nm for ap in alpha_sensitive_prefixes)
+                ):
                     continue
                 if "_n" in nm and not nm.endswith("_c.png") and not nm.endswith("_a.png"):
                     continue
@@ -93,8 +112,10 @@ def main():
                         matched_main = True
                         if body_prefix and body_prefix in nm:
                             is_body = True
+                        if any(mk in nm for mk in matte_ground_acc_kw):
+                            is_matte_acc = True
                         break
-        if matched_main and args.gloss:
+        if matched_main and args.gloss and not is_matte_acc:
             for node in nt.nodes:
                 if node.type == 'BSDF_PRINCIPLED':
                     for inp_name in ('Roughness', 'Metallic'):

@@ -9,17 +9,18 @@ An open-source [Antigravity](https://antigravity.google) plugin that turns War T
 ## Key Features
 
 - **Zero-Hardcode Environment Discovery (`wt_env.py`)**: Automatically locates Steam `libraryfolders.vdf` / War Thunder, Blender 4.x (+ bundled Python), and `wt-unpack`, with a built-in `--doctor` diagnostic command.
-- **Single-Command 3D Preprocessing (`prep_wt_vehicle.py`)**: Unpacks LOD 0 glTF + raw textures (with progressive prefix fallback for aircraft `.grp`), auto-parses official `template_<unit>/<unit>.blk`, maps all cross-slot textures (excluding canopy glass/cockpit/flame on aircraft), measures UV mirror overlap, auto-clusters ground wheel axles OR pre-bakes 6 aircraft zone masks + mechanical bay/nozzle protection (`air_mech_protect.png`), pre-bakes 4K Cycles 3D AO & edge bevels, and outputs `vehicle_profile.json`.
+- **Single-Command 3D Preprocessing (`prep_wt_vehicle.py`)**: Unpacks LOD 0 glTF + raw textures (with progressive prefix fallback for aircraft `.grp`), auto-parses official `template_<unit>/<unit>.blk` (`replace_tex` + `set_tex`), maps all cross-slot textures including modern MBT multi-addon armor (`*_add`, `*_trophy`, `*_sep*`, `*_blade`), accessories & alpha-sensitive `net_*`/`optic_glass*` slots (ground) or excluding canopy glass/cockpit/flame (air), measures UV mirror overlap, auto-clusters ground wheel axles + pre-bakes native-aspect 4K/2K Cycles 3D AO & edge bevels (including 1:1 4K Western MBT turrets and addon armor) OR pre-bakes 6 aircraft zone masks + mechanical bay/nozzle protection (`air_mech_protect.png`), and outputs `vehicle_profile.json`.
 - **Declarative Multi-Style & PBR Engine (`wt_skin_toolkit.py`)**:
   - **8 Livery Composition Styles × 12 PBR Surface Presets (96 free combinations)**, including 2 empirically calibrated aircraft presets (`air_itasha_silk`, `air_stealth_ram`);
+  - **Modern MBT Ground Enhancements**: multi-addon armor & native-aspect baking, coordinated accessories (`generate_ground_accessory_textures()` for canvas bags, ammo boxes, jerrycans, MGs, tracks) + national camo-tile fallback (`us_camo_olive*` etc.), `alpha_mask` cutout preservation for `net_*` / `optic_glass*`, and `set_tex` + `replace_tex` + `camo_skin_tex` dual-block BLK writer;
   - **Dedicated Aircraft Enhancements**: auto `_c*` vs `_a*` suffix detection (`parse_template_blk`), aviation panel-line & rivet preservation (`extract_aircraft_panel_lines`), 6-zone aircraft UV isolation (`isolate_aircraft_projection_masks`), global scratch removal (`write_clean_aircraft_detail_overrides`), coordinated pylon/drop-tank/pod textures (`generate_aircraft_store_textures`), and multi-variant `.blk` + `camo_skin_tex` support;
   - Query all styles anytime with `python ./skills/wt-custom-skin/scripts/wt_skin_toolkit.py --list-styles`;
-  - Ground (`Alpha=0`) & Air (`Alpha=255`, optional `_dmg` slots) 128-byte classic DX9 `A8R8G8B8` DDS writer.
+  - Ground (`Alpha=0` + optional cutout `alpha_mask`) & Air (`Alpha=255`, optional `_dmg` slots) 128-byte classic DX9 `A8R8G8B8` DDS writer.
 - **BBox-Adaptive 6-View QA Renderer (`render_wt_6view.py`)**: Auto-computes 6 camera angles and studio lighting from `vehicle_profile.json`, links physical clearcoat vs. matte rubber masks, outputs a `3×2` verification sheet + inspectable `.blend`.
 - **Image-Driven Style & Color Engine (`analyze_ref_style.py` + `make_concept_board.py`)**:
   - Accepts **1–4 player-provided reference images**, analyzes perceptual visual DNA in CIELAB/HSV (brightness, saturation, warm/cool balance, contrast, edge complexity), and automatically derives a **5-role vehicle engineering palette** (avoiding raw portrait skin tones on main armor) + **4-layer wheel/tire palette** + **Top-3 recommended (Style × PBR) proposals**;
   - Outputs both a `1920×1080` visual concept board and a machine-readable `*_blueprint.json` directly consumable by Blender 3D baking scripts (`wt_skin_toolkit.load_design_blueprint()`).
-- **Interactive Visual Handbook (`skills/wt-custom-skin/resources/handbook.html`)**: Includes an interactive 8×10 style mixer, prompt builder, and live PBR shader preview. Works both inside Antigravity's side pane and standalone in any desktop browser or GitHub Pages.
+- **Interactive Visual Handbook (`skills/wt-custom-skin/resources/handbook.html`)**: Includes an interactive 8×12 style mixer, local image color analyzer, prompt builder, and live PBR shader preview. Works both inside Antigravity's side pane and standalone in any desktop browser or GitHub Pages.
 - **Chinese User Guide**: [docs/USER_GUIDE.md](./docs/USER_GUIDE.md)
 
 ---
@@ -77,7 +78,7 @@ python .\skills\wt-custom-skin\scripts\prep_wt_vehicle.py --unit it_freccia --mo
 python .\skills\wt-custom-skin\scripts\analyze_ref_style.py --ref reference.jpg --out-json design_blueprint.json
 python .\skills\wt-custom-skin\scripts\make_concept_board.py --ref reference.jpg --style auto --pbr-preset auto --out concept_board.png
 
-# (Optional) Or inspect all 8x10 built-in presets and override manually
+# (Optional) Or inspect all 8x12 built-in presets and override manually
 python .\skills\wt-custom-skin\scripts\wt_skin_toolkit.py --list-styles
 python .\skills\wt-custom-skin\scripts\make_concept_board.py --ref reference.jpg --style racing_livery --pbr-preset candy_clearcoat --out concept_board.png
 

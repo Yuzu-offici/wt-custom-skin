@@ -696,11 +696,12 @@ def apply_3d_ao_and_edge(
     return np.clip(out, 0.0, 1.0)
 
 
-def write_dx9_dds(rgb_or_bgra, out_path, is_bgra=False, vehicle_type="ground", alpha_val=None):
+def write_dx9_dds(rgb_or_bgra, out_path, is_bgra=False, vehicle_type="ground", alpha_val=None, alpha_mask=None):
     """
     输出战雷 100% 兼容的 128 字节经典 DX9 A8R8G8B8 未压缩 DDS（无 DX10 扩展头）。
     - ground 陆战载具 _c.dds 自动采用 alpha_val=0（100% 覆盖默认平铺迷彩）
-    - air 空战载具 _c.dds / _a.dds 自动采用 alpha_val=255（完全不透明，实测 F-18/F-35/JAS-39/F-2A 全为 255）
+    - air 空战载具 _c.dds / _a.dds 自动采用 alpha_val=255（完全不透明）
+    - alpha_mask: 可选 2D uint8/float [0..1] 阵列，用于 net_* 铁丝网/伪装网/光学镜片保留原始镂空 Alpha！
     """
     if alpha_val is None:
         alpha_val = 0 if vehicle_type == "ground" else 255
@@ -712,7 +713,13 @@ def write_dx9_dds(rgb_or_bgra, out_path, is_bgra=False, vehicle_type="ground", a
         bgra[:, :, 0] = u8[:, :, 2]
         bgra[:, :, 1] = u8[:, :, 1]
         bgra[:, :, 2] = u8[:, :, 0]
-        bgra[:, :, 3] = alpha_val
+        if alpha_mask is not None:
+            am = alpha_mask
+            if am.shape[:2] != (h, w):
+                am = cv2.resize(am.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+            bgra[:, :, 3] = np.clip(am * 255.0 if am.dtype != np.uint8 else am, 0, 255).astype(np.uint8)
+        else:
+            bgra[:, :, 3] = alpha_val
     else:
         bgra = rgb_or_bgra
         h, w, _ = bgra.shape
@@ -867,20 +874,104 @@ def generate_aircraft_store_textures(
     return pairs
 
 
+def generate_ground_accessory_textures(
+    skin_dir, accessory_prefixes, base_rgb, dark_rgb, metal_rgb=(176, 184, 194),
+    pbr_preset="gloss_porcelain", camo_tile_slots=None
+):
+    """
+    专为现代复杂陆战主战坦克打造（参照 M1A2 SEP/SEP2 Trophy/SEP3、M1A1 HC、OF-40 等多挂件实测样本）：
+      - 随车帆布挂包（bag_* / bag_roll_*）：自动配深色骨架哑光帆布（R=42, B=2），避免反光塑料感
+      - 弹药箱 / 水桶 / 油桶 / 机枪座（ammo_box / water_barrel / gas_jerrycan / mg_mount）：按整车主题漆面烤漆
+      - 车顶机枪 / 炮膛（mg_browning / mg_m240 / smooth_barrel）：枪铁精钢质感（保留高金属）
+      - 物理履带（phys_track / attch_*_track）：纯哑光深钢履带
+      - 国家默认平铺迷彩兜底槽（camo_tile_slots，如 us_camo_olive* / it_camo_olive_green*）：
+        输出 256x256 整车主题底色平铺图，防止未展开小零件露出原版军绿！
+    注意：自动跳过 net_*（镂空铁丝网/伪装网）与 optic_glass*（光学玻璃），避免破坏其原始 Alpha 镂空通道。
+    返回可直接传入 write_skin_blk(replace_pairs=...) 的映射列表。
+    """
+    os.makedirs(skin_dir, exist_ok=True)
+    p = get_pbr_preset(pbr_preset) if isinstance(pbr_preset, str) else pbr_preset
+
+    def _make_clean_n(fname, r_val, b_val):
+        bgra_n = np.empty((256, 256, 4), dtype=np.uint8)
+        bgra_n[:, :, 0] = int(np.clip(b_val, 0, 245))
+        bgra_n[:, :, 1] = 128
+        bgra_n[:, :, 2] = int(np.clip(r_val, 16, 245))
+        bgra_n[:, :, 3] = 128
+        write_dx9_dds(bgra_n, os.path.join(skin_dir, fname), is_bgra=True)
+
+    _make_clean_n("acc_fabric_n.dds", p["rubber"][0], p["rubber"][1])
+    _make_clean_n("acc_paint_n.dds", p["base"][0], p["base"][1])
+    _make_clean_n("acc_gunmetal_n.dds", 148, 212)
+
+    pairs = []
+    skip_alpha_kw = ("net_", "optic_glass", "glass")
+
+    for raw_pref in (accessory_prefixes or []):
+        pref = re.sub(r'(_c|__?n)\*$', '', raw_pref.strip(), flags=re.IGNORECASE)
+        pref = re.sub(r'(_c|__?n)\.(dds|tga|png)$', '', pref, flags=re.IGNORECASE).rstrip('*')
+        kl = pref.lower()
+        if any(sk in kl for sk in skip_alpha_kw):
+            continue
+        if any(k in kl for k in ("bag_", "bag_roll", "tarp", "canvas")):
+            col = np.array([c / 255.0 for c in dark_rgb], dtype=np.float32) * 0.85
+            n_file = "acc_fabric_n.dds"
+            sz = (512, 512)
+        elif any(k in kl for k in ("track",)):
+            col = np.array([0.16, 0.17, 0.19], dtype=np.float32)
+            n_file = "acc_fabric_n.dds"
+            sz = (512, 512)
+        elif any(k in kl for k in ("mg_browning", "mg_m240", "mg_l37", "smooth_barrel")):
+            col = np.array([c / 255.0 for c in metal_rgb], dtype=np.float32) * 0.45
+            n_file = "acc_gunmetal_n.dds"
+            sz = (512, 512)
+        else:
+            # ammo_box, water_barrel, gas_jerrycan, mg_mount, etc.
+            col = np.array([c / 255.0 for c in base_rgb], dtype=np.float32)
+            n_file = "acc_paint_n.dds"
+            sz = (512, 256)
+
+        arr = np.broadcast_to(col[None, None, :], (sz[1], sz[0], 3)).copy()
+        out_c = f"{pref}_c.dds"
+        write_dx9_dds(arr, os.path.join(skin_dir, out_c), vehicle_type="ground")
+        pairs.append((f"{pref}_c*", out_c))
+        pairs.append((f"{pref}_n*", n_file))
+
+    if camo_tile_slots:
+        tile_col = np.array([c / 255.0 for c in base_rgb], dtype=np.float32)
+        tile_arr = np.broadcast_to(tile_col[None, None, :], (256, 256, 3)).copy()
+        tile_name = "ground_camo_tile_fallback.dds"
+        write_dx9_dds(tile_arr, os.path.join(skin_dir, tile_name), vehicle_type="ground", alpha_val=255)
+        for slot in camo_tile_slots:
+            frm = slot if slot.endswith("*") else f"{slot}*"
+            pairs.append((frm, tile_name))
+
+    return pairs
+
+
 def parse_template_blk(blk_path):
     """
-    解析 War Thunder 游戏车库生成的 template_<unit>/<unit>.blk（或社区空战 .blk），
-    精准提取机身主贴图槽（含真实后缀 _c 或 _a）、挂载/副油箱/导弹槽、全局细节槽与战损槽。
+    解析 War Thunder 官方或社区 .blk（同时兼容 replace_tex{} 与 set_tex{}），
+    精准提取：
+      - 空战：机身主贴图槽（含真实后缀 _c 或 _a）、挂载/副油箱/导弹槽、全局细节槽与战损槽
+      - 陆战：核心装甲槽（body/turret/gun/add/trophy/sep/era/blade）、随车挂件槽（bag/ammo_box/barrel/mg/track）、
+              镂空敏感槽（net_*/optic_glass*）及国家平铺迷彩兜底槽（*_camo_*）
     """
     txt = open(blk_path, "r", encoding="utf-8-sig", errors="ignore").read()
-    blocks = re.findall(r'replace_tex\s*\{([^}]*)\}', txt, flags=re.IGNORECASE | re.DOTALL)
+    blocks = re.findall(r'(replace_tex|set_tex)\s*\{([^}]*)\}', txt, flags=re.IGNORECASE | re.DOTALL)
     entries = []
-    for blk in blocks:
+    seen_entry = set()
+    for btype, blk in blocks:
         m_from = re.search(r'from:t\s*=\s*"([^"]+)"', blk)
         m_to = re.search(r'to:t\s*=\s*"([^"]+)"', blk)
         m_param = re.search(r'param:t\s*=\s*"([^"]+)"', blk)
         if m_from and m_to:
+            key = (btype.lower(), m_from.group(1), m_to.group(1))
+            if key in seen_entry:
+                continue
+            seen_entry.add(key)
             entries.append({
+                "block_type": btype.lower(),
                 "from": m_from.group(1),
                 "to": m_to.group(1),
                 "param": m_param.group(1) if m_param else None,
@@ -891,10 +982,19 @@ def parse_template_blk(blk_path):
     store_prefixes = []
     detail_slots = []
     dmg_slots = []
-    seen_stores = set()
+    ground_armor_prefixes = []
+    ground_accessory_prefixes = []
+    alpha_sensitive_prefixes = []
+    camo_tile_slots = []
+
+    seen_stores, seen_armor, seen_acc, seen_alpha, seen_camo = set(), set(), set(), set(), set()
 
     store_kw = ("pylon", "drop_tank", "launcher", "adapter", "missile", "pod", "aim_", "aam", "agm_", "bomb", "rocket")
     detail_kw = ("aircraft_normal_detail", "aircraft_metal_detail", "aircraft_metal_scratch", "jet_flame")
+    acc_kw = ("bag_", "bag_roll", "water_barrel", "gas_jerrycan", "ammo_box", "mg_browning", "mg_m240", "mg_l37",
+              "mg_mount", "phys_track", "attch_", "smooth_barrel")
+    alpha_kw = ("net_", "optic_glass", "glass")
+    camo_kw = ("_camo_",)
 
     for e in entries:
         fr = e["from"]
@@ -905,12 +1005,36 @@ def parse_template_blk(blk_path):
         if "_dmg" in fl:
             dmg_slots.append(e)
             continue
+        if any(k in fl for k in camo_kw):
+            if fr not in seen_camo:
+                seen_camo.add(fr)
+                camo_tile_slots.append(fr)
+            continue
+        if any(k in fl for k in alpha_kw):
+            base = re.sub(r'(_c|_a|_n)\*?$', '', fr, flags=re.IGNORECASE)
+            if base not in seen_alpha:
+                seen_alpha.add(base)
+                alpha_sensitive_prefixes.append(base)
+            continue
         if any(k in fl for k in store_kw):
             base = re.sub(r'(_c|_a|_n)\*?$', '', fr, flags=re.IGNORECASE)
             if base not in seen_stores:
                 seen_stores.add(base)
                 store_prefixes.append(base)
             continue
+        if any(k in fl for k in acc_kw):
+            base = re.sub(r'(_c|__?n)\*?$', '', fr, flags=re.IGNORECASE).rstrip('*')
+            if base not in seen_acc:
+                seen_acc.add(base)
+                ground_accessory_prefixes.append(base)
+            continue
+
+        # Armor / Airframe primary slots
+        base = re.sub(r'(_c|_a|__?n)\*?$', '', fr, flags=re.IGNORECASE)
+        if base and base not in seen_armor:
+            seen_armor.add(base)
+            ground_armor_prefixes.append(base)
+
         if re.search(r'_c\*?$', fl) or re.search(r'_a\*?$', fl):
             if airframe_albedo is None:
                 airframe_albedo = e
@@ -938,6 +1062,11 @@ def parse_template_blk(blk_path):
         "normal_from_prefix": normal_from_prefix or airframe_from_prefix,
         "albedo_suffix": albedo_suffix,
         "uses_camo_param": any(e["param"] == "camo_skin_tex" for e in entries),
+        "uses_set_tex": any(e["block_type"] == "set_tex" for e in entries),
+        "ground_armor_prefixes": ground_armor_prefixes,
+        "ground_accessory_prefixes": ground_accessory_prefixes,
+        "alpha_sensitive_prefixes": alpha_sensitive_prefixes,
+        "camo_tile_slots": camo_tile_slots,
         "store_prefixes": store_prefixes,
         "detail_slots": detail_slots,
         "dmg_slots": dmg_slots,
@@ -949,16 +1078,13 @@ def write_skin_blk(
     skin_dir, unit_id, tex_prefixes=None, vehicle_type="ground",
     include_dmg=False, albedo_suffix="auto",
     replace_pairs=None, clean_air_detail=False,
-    use_camo_param=False, extra_unit_blks=None
+    use_camo_param=False, block_type="replace_tex", extra_unit_blks=None
 ):
     """
     自动生成 <unit_id>.blk（及可选多衍生型号 .blk）：
-      - ground: 替换每个前缀的 _c* 与 _n*
-      - air:    默认现代战机采用 _c* + _n*（实测 F-18/F-35/JAS-39/Su-30/F-2A 均为 _c*），
-                兼容早期飞机指定 albedo_suffix="a"；可选附加 _dmg 战损槽、外挂物映射、
-                全局去划痕细节覆写（clean_air_detail=True）及 param:t="camo_skin_tex"。
-      - replace_pairs: 显式 [(from_pattern, to_filename), ...] 列表，支持 from 与 to 不同名
-        （例如 ("saab_jas39c_hungary_c*", "jas39c_c.dds")）。
+      - ground: 替换每个前缀的 _c* 与 _n*，支持 replace_tex / set_tex / both（部分现代坦克如 M1A2 SEP3 使用 set_tex + camo_skin_tex）
+      - air:    默认现代战机采用 _c* + _n*，兼容早期飞机指定 albedo_suffix="a"；可选附加 _dmg、外挂物映射与去划痕覆写。
+      - block_type: "replace_tex" (默认) | "set_tex" | "both"（同时写入 set_tex + replace_tex 双保险）
     """
     os.makedirs(skin_dir, exist_ok=True)
     suf = ("c" if albedo_suffix == "auto" else albedo_suffix.lower())
@@ -988,21 +1114,28 @@ def write_skin_blk(
     def _emit_blk(target_unit_id, pairs_list):
         lines = ['name:t="user"', '']
         for frm, to in pairs_list:
-            lines.append('replace_tex{')
-            lines.append(f'  from:t="{frm}"')
-            lines.append(f'  to:t="{to}"')
-            if use_camo_param and not any(k in frm.lower() for k in ("detail", "flame", "pylon", "missile", "drop_tank")):
-                lines.append('  param:t="camo_skin_tex"')
-            lines.append('}')
-            lines.append('')
+            is_camo_tile = ("_camo_" in frm.lower())
+            is_n_tex = bool(re.search(r'_n\*?$', frm.lower()))
+            btypes = ["replace_tex"]
+            if block_type == "set_tex" and not is_camo_tile and not is_n_tex:
+                btypes = ["set_tex"]
+            elif block_type == "both" and not is_camo_tile and not is_n_tex:
+                btypes = ["set_tex", "replace_tex"]
+            for bt in btypes:
+                lines.append(f'{bt}{{')
+                lines.append(f'  from:t="{frm}"')
+                lines.append(f'  to:t="{to}"')
+                if use_camo_param and not is_camo_tile and not any(k in frm.lower() for k in ("detail", "flame", "pylon", "missile", "drop_tank")):
+                    lines.append('  param:t="camo_skin_tex"')
+                lines.append('}')
+                lines.append('')
         out_blk = os.path.join(skin_dir, f"{target_unit_id}.blk")
         with open(out_blk, 'w', encoding='utf-8') as f:
             f.write('\n'.join(lines))
-        print(f"WROTE BLK: {out_blk} ({len(pairs_list)} entries)")
+        print(f"WROTE BLK: {out_blk} ({len(pairs_list)} entries, block_type={block_type})")
 
     _emit_blk(unit_id, all_pairs)
 
-    # Support multi-variant aircraft skin packages (e.g. f_2a + f_2a_adtw, fa_18c_early + fa_18d_late_malaysia)
     if extra_unit_blks:
         for var_id, var_pairs in extra_unit_blks.items():
             _emit_blk(var_id, var_pairs)
