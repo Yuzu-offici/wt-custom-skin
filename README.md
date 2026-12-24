@@ -43,7 +43,7 @@ Third-party binaries are **not** bundled in this repository. Please install them
 
 ### Windows (PowerShell)
 ```powershell
-git clone https://github.com/Donganze/wt-custom-skin.git
+git clone https://github.com/Yuzu-offici/wt-custom-skin.git
 cd wt-custom-skin
 .\install.ps1
 ```

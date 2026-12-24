@@ -22,7 +22,7 @@
 
 - **Windows（一键安装）**：
   ```powershell
-  git clone https://github.com/Donganze/wt-custom-skin.git
+  git clone https://github.com/Yuzu-offici/wt-custom-skin.git
   cd wt-custom-skin
   .\install.ps1
   ```

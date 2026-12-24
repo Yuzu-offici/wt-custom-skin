@@ -3,9 +3,9 @@
   "displayName": "War Thunder 3D Custom Skin",
   "version": "1.2.0",
   "description": "End-to-end 3D precision pipeline for War Thunder ground and air UserSkins with image-driven style & palette derivation, 8 selectable livery styles x 10 PBR presets, Blender Cycles GPU baking, and DX9 A8R8G8B8 export.",
-  "author": "Donganze",
-  "repository": "https://github.com/Donganze/wt-custom-skin",
-  "homepage": "https://github.com/Donganze/wt-custom-skin",
+  "author": "Yuzu-offici",
+  "repository": "https://github.com/Yuzu-offici/wt-custom-skin",
+  "homepage": "https://github.com/Yuzu-offici/wt-custom-skin",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Analyze my uploaded reference image(s) to derive a full-vehicle color palette, Top-3 style proposals, and a 1920x1080 concept board",
