@@ -9,14 +9,11 @@ An open-source [Antigravity](https://antigravity.google) plugin that turns War T
 ## Key Features
 
 - **Zero-Hardcode Environment Discovery (`wt_env.py`)**: Automatically locates Steam `libraryfolders.vdf` / War Thunder, Blender 4.x (+ bundled Python), and `wt-unpack`, with a built-in `--doctor` diagnostic command.
-- **Single-Command 3D Preprocessing (`prep_wt_vehicle.py`)**: Unpacks LOD 0 glTF + raw textures, maps all cross-slot textures (`SLOT_GROUPS`), measures left/right UV mirror overlap, auto-clusters wheel axle centers `(Xc, Zc)` and outer tire radius `R_tire`, pre-bakes 4K Cycles 3D AO & edge bevels, and outputs `vehicle_profile.json`.
+- **Single-Command 3D Preprocessing (`prep_wt_vehicle.py`)**: Unpacks LOD 0 glTF + raw textures (with progressive prefix fallback for aircraft `.grp`), auto-parses official `template_<unit>/<unit>.blk`, maps all cross-slot textures (excluding canopy glass/cockpit/flame on aircraft), measures UV mirror overlap, auto-clusters ground wheel axles OR pre-bakes 6 aircraft zone masks + mechanical bay/nozzle protection (`air_mech_protect.png`), pre-bakes 4K Cycles 3D AO & edge bevels, and outputs `vehicle_profile.json`.
 - **Declarative Multi-Style & PBR Engine (`wt_skin_toolkit.py`)**:
-  - **8 Livery Composition Styles × 10 PBR Surface Presets (80 free combinations)**:
-    - Livery Styles: `itasha_clean`, `astral_elegance`, `cyber_mecha`, `racing_livery`, `splinter_camo`, `historical_realistic`, `stealth_blackgold`, `bare_metal_ace`;
-    - PBR Presets: `gloss_porcelain`, `gloss_metallic`, `candy_clearcoat`, `ceramic_pastel`, `anodized_titanium`, `bare_aluminum`, `tactical_satin`, `carbon_stealth`, `weathered_matte`, `desert_dusty`;
+  - **8 Livery Composition Styles × 12 PBR Surface Presets (96 free combinations)**, including 2 empirically calibrated aircraft presets (`air_itasha_silk`, `air_stealth_ram`);
+  - **Dedicated Aircraft Enhancements**: auto `_c*` vs `_a*` suffix detection (`parse_template_blk`), aviation panel-line & rivet preservation (`extract_aircraft_panel_lines`), 6-zone aircraft UV isolation (`isolate_aircraft_projection_masks`), global scratch removal (`write_clean_aircraft_detail_overrides`), coordinated pylon/drop-tank/pod textures (`generate_aircraft_store_textures`), and multi-variant `.blk` + `camo_skin_tex` support;
   - Query all styles anytime with `python ./skills/wt-custom-skin/scripts/wt_skin_toolkit.py --list-styles`;
-  - Reconstructs clean 4K/2K `_n.dds` directly from unpacked `*_n_normal.png` (preserving rivets/welds while eliminating stock dirt/oil blotches);
-  - 100% UV mirror & wheel/hub bleed isolation (`isolate_projection_masks()`);
   - Ground (`Alpha=0`) & Air (`Alpha=255`, optional `_dmg` slots) 128-byte classic DX9 `A8R8G8B8` DDS writer.
 - **BBox-Adaptive 6-View QA Renderer (`render_wt_6view.py`)**: Auto-computes 6 camera angles and studio lighting from `vehicle_profile.json`, links physical clearcoat vs. matte rubber masks, outputs a `3×2` verification sheet + inspectable `.blend`.
 - **Image-Driven Style & Color Engine (`analyze_ref_style.py` + `make_concept_board.py`)**:

@@ -321,10 +321,13 @@ def _recommend_style_candidates(dna, vehicle_type="ground"):
     skin = dna["skin_ratio"]
     edge = dna["edge_density"]
 
-    # 1. Clear bright itasha / ice-porcelain
+    # 1. Clear bright itasha (aircraft uses air_itasha_silk to prevent sky specular blow-out)
+    pbr_itasha = "air_itasha_silk" if vehicle_type == "air" else "gloss_porcelain"
     sc_itasha_porcelain = 0.62 + 0.52 * br + 0.30 * cool + (0.22 if skin > 0.03 else 0.0) - 0.35 * dk
-    add("itasha_clean", "gloss_porcelain", sc_itasha_porcelain,
-        "高明度清透画面与冷色调层次契合冰瓷钢琴清漆，既保留角色面部通透度又强化装甲镜面流动高光")
+    add("itasha_clean", pbr_itasha, sc_itasha_porcelain,
+        "高明度清透画面契合航空丝缎痛机漆（高空直射不过曝泛白，保留机背与垂尾立绘通透度）"
+        if vehicle_type == "air"
+        else "高明度清透画面与冷色调层次契合冰瓷钢琴清漆，既保留角色面部通透度又强化装甲镜面流动高光")
 
     # 2. Pastel / watercolor gentle itasha
     sc_pastel = 0.48 + 0.55 * br + 0.34 * warm + (0.24 if skin > 0.05 else 0.0) - 0.45 * dk - 0.25 * max(0.0, s - 0.55)
@@ -333,28 +336,30 @@ def _recommend_style_candidates(dna, vehicle_type="ground"):
 
     # 3. Astral elegance / deep royal blue & gold
     sc_astral = 0.56 + 0.38 * cool + 0.36 * dna["contrast"] + (0.20 if s >= 0.30 else 0.0) + (0.18 if dk >= 0.12 else 0.0)
-    add("astral_elegance", "gloss_metallic", sc_astral,
-        "深邃冷色对比与高质感明暗层次适合豪华珠光金属漆，搭配炮塔星盘同心金环与香槟金细线")
+    add("astral_elegance", "air_itasha_silk" if vehicle_type == "air" else "gloss_metallic", sc_astral,
+        "深邃冷色对比与高质感明暗层次适合典雅几何涂装与香槟金细线收边")
 
     # 4. Racing livery / vivid candy clearcoat
     sc_racing = 0.44 + 0.68 * dna["vivid_ratio"] + 0.48 * pink_red + 0.22 * dna["contrast"]
     add("racing_livery", "candy_clearcoat", sc_racing,
         "高饱和鲜明色彩与强视觉冲击力适配糖果电镀清漆与贯通竞速双条纹，展现超跑级镜面质感")
 
-    # 5. Cyber mecha / anodized titanium (favors darker/industrial low-bright mechanical scenes, not bright anime)
+    # 5. Cyber mecha / anodized titanium (or air_stealth_ram on modern stealth jets)
     sc_cyber = 0.42 + 0.24 * min(edge / 0.22, 1.0) + 0.22 * cool + (0.28 if (0.12 <= s <= 0.36 and v <= 0.58) else 0.0) - 0.38 * br - (0.26 if skin > 0.04 else 0.0)
-    add("cyber_mecha", "anodized_titanium", sc_cyber,
-        "中暗工业冷峻色系与硬朗结构线条契合阳极氧化钛金与硬边多边形分缝，强化机甲工业层次")
+    add("cyber_mecha", "air_stealth_ram" if vehicle_type == "air" else "anodized_titanium", sc_cyber,
+        "中暗冷峻工业色系契合五代机吸波隐身涂层与硬边工业铭文"
+        if vehicle_type == "air"
+        else "中暗工业冷峻色系与硬朗结构线条契合阳极氧化钛金与硬边多边形分缝，强化机甲工业层次")
 
     # 6. Stealth black & gold
     sc_stealth = 0.36 + 0.78 * dk + 0.22 * warm - 0.45 * br
-    add("stealth_blackgold", "carbon_stealth", sc_stealth,
-        "大面积深暗基调搭配局部高光点缀契合暗夜黑武士极简美学，利用碳黑与亮黑光泽反差提升高级感")
+    add("stealth_blackgold", "air_stealth_ram" if vehicle_type == "air" else "carbon_stealth", sc_stealth,
+        "大面积深暗基调搭配局部高光点缀契合暗夜黑武士与吸波隐身美学，利用口盖光泽反差提升高级感")
 
-    # 7. Splinter camo / tactical satin
+    # 7. Splinter camo / tactical satin or air_stealth_ram
     sc_splinter = 0.38 + 0.40 * (1.0 - s) + 0.30 * cool + 0.25 * olive - (0.22 if skin > 0.08 else 0.0)
-    add("splinter_camo", "tactical_satin", sc_splinter,
-        "克制低饱和色系适合 4K 逐像素无锯齿几何碎裂迷彩，搭配机能半哑光烤漆兼顾战术隐蔽与干净质感")
+    add("splinter_camo", "air_stealth_ram" if vehicle_type == "air" else "tactical_satin", sc_splinter,
+        "克制低饱和色系适合 4K 逐像素无锯齿碎裂/像素迷彩（如 Su-30SM2 数码迷彩），兼顾清晰蒙皮线与干净质感")
 
     # 8. Historical realistic / weathered matte or desert dusty
     if olive > 0.32 and warm > 0.48 and v > 0.45:
@@ -408,10 +413,10 @@ def analyze_reference_images(image_paths, vehicle_type="ground", style="auto", p
         sel_pbr = pbr_preset
         mode = "image_style_with_custom_pbr"
     elif style != "auto" and pbr_preset == "auto":
-        sel_style, _, sel_pbr, _ = resolve_style_combo(style, None)
+        sel_style, _, sel_pbr, _ = resolve_style_combo(style, None, vehicle_type=vehicle_type)
         mode = "custom_style_with_recommended_pbr"
     else:
-        sel_style, _, sel_pbr, _ = resolve_style_combo(style, pbr_preset)
+        sel_style, _, sel_pbr, _ = resolve_style_combo(style, pbr_preset, vehicle_type=vehicle_type)
         mode = "image_palette_with_custom_combo"
 
     style_cfg = LIVERY_STYLES[sel_style]
@@ -435,7 +440,7 @@ def analyze_reference_images(image_paths, vehicle_type="ground", style="auto", p
         "recommended_options": top3,
         "palette_roles": palette_roles,
         "wheel_palette": wheel_palette,
-        "zone_plan": style_cfg["notes"],
+        "zone_plan": style_cfg.get("air_notes", style_cfg["notes"]) if vehicle_type == "air" else style_cfg["notes"],
         "pbr_calibrated": {
             "preset_id": sel_pbr,
             "base": list(pbr_cfg["base"]),

@@ -63,8 +63,8 @@
         <div class="space-y-1.5 min-w-0">
           <div class="flex flex-wrap items-center gap-2">
             <span class="px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">ANTIGRAVITY PLUGIN</span>
-            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--muted-foreground)]">wt-custom-skin v1.2</span>
-            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--success)]">Image-Driven + 8×10</span>
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--muted-foreground)]">wt-custom-skin v1.3</span>
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--success)]">Ground &amp; Air Pro · 8×12</span>
             <button id="theme-toggle" class="hidden px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] cursor-pointer">切换明/暗主题</button>
           </div>
           <h1 class="text-xl sm:text-2xl font-bold tracking-tight">战争雷霆 3D 高精度载具涂装插件可视化手册</h1>
@@ -79,7 +79,7 @@
           </div>
           <div class="bg-[var(--content)] border border-[var(--border)] rounded-lg px-3 py-2">
             <div class="text-xs text-[var(--muted-foreground)]">风格自由组合</div>
-            <div class="text-sm font-mono font-semibold">8 流派 × 10 材质</div>
+            <div class="text-sm font-mono font-semibold">8 流派 × 12 材质</div>
           </div>
           <div class="bg-[var(--content)] border border-[var(--border)] rounded-lg px-3 py-2">
             <div class="text-xs text-[var(--muted-foreground)]">DDS 兼容规范</div>
@@ -249,7 +249,7 @@
               <tr>
                 <td class="py-2 pr-3 font-medium">主贴图槽后缀</td>
                 <td class="py-2 pr-3 font-mono">*_c.dds / *_n.dds</td>
-                <td class="py-2 font-mono">*_a.dds / *_n.dds + 可选 *_a_dmg / *_n_dmg</td>
+                <td class="py-2 font-mono">现代战机 *_c.dds / *_n.dds（早期机 *_a），支持去划痕细节覆写与外挂物配套</td>
               </tr>
             </tbody>
           </table>
@@ -403,6 +403,8 @@
       { name: 'gloss_metallic',    label: '豪华珠光金属', r: 208, b: 96,  col: '#2B56C8', note: '豪华珠光金属（base R=208, B=96）：深色车漆呈现跑车级金属珠光过渡，配镜面香槟金镀层。' },
       { name: 'candy_clearcoat',   label: '糖果电镀清漆', r: 236, b: 148, col: '#D9386A', note: '糖果电镀清漆（base R=236, B=148）：镜面级超跑清漆配高金属底漆，适合樱红/赛车拉花/高饱和痛车。' },
       { name: 'ceramic_pastel',    label: '奶油釉面微光', r: 188, b: 18,  col: '#F5D9E6', note: '奶油釉面微光（base R=188, B=18）：温润低金属瓷釉与极浅 AO，不脏肤色，适合粉彩/水彩痛车。' },
+      { name: 'air_itasha_silk',   label: '空战·航空丝缎漆', r: 174, b: 34, col: '#DCE6F2', note: '空战专用丝缎痛机漆（base R=174, B=34, art R=188/B=20）：高空强光下立绘不过曝泛白，雷达罩哑光、尾喷口高金属。' },
+      { name: 'air_stealth_ram',   label: '空战·五代机吸波', r: 114, b: 32, col: '#545A62', note: '参照 F-35 实机校准的吸波隐身涂层（base R=114, B=32）：细腻半哑低金属，适合五代机与低可视数码迷彩。' },
       { name: 'anodized_titanium', label: '阳极氧化钛金', r: 176, b: 214, col: '#4E5D72', note: '阳极氧化钛金（base R=176, B=214）：丝缎高金属钛合金质感配冷色锐利棱边，适合赛博机甲与科幻风。' },
       { name: 'bare_aluminum',     label: '拉丝原铝蒙皮', r: 196, b: 226, col: '#C8D0D8', note: '拉丝原铝蒙皮（base R=196, B=226）：真实航空裸金属高反光蒙皮，专为银翼战机与金属载具定制。' },
       { name: 'tactical_satin',    label: '机能半哑烤漆', r: 146, b: 48,  col: '#2E3A4A', note: '机能半哑烤漆（base R=146, B=48）：工业机能细腻半哑无油污，适合现代碎裂迷彩与罗德岛工业风。' },

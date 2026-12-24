@@ -25,7 +25,7 @@ Use `wt_skin_toolkit.check_normal_y_orientation()` to verify tangent normal vali
 
 ---
 
-## 3. Built-In 10 Declarative PBR Surface Presets (`wt_skin_toolkit.PBR_PRESETS`)
+## 3. Built-In 12 Declarative PBR Surface Presets (`wt_skin_toolkit.PBR_PRESETS`)
 
 Each preset defines `(R=Smoothness, B=Metallic)` for 8 physical zones plus `ao_base`, `ao_art`, `gamma`, and `edge_strength`.
 
@@ -35,6 +35,8 @@ Each preset defines `(R=Smoothness, B=Metallic)` for 8 physical zones plus `ao_b
 | `gloss_metallic` | 豪华珠光金属 | 高光清漆 | `208 / 96` | `212 / 112` | `224 / 38` | `232 / 228` | `210 / 142` | `56 / 6` | `0.44 / 0.18` |
 | `candy_clearcoat` | 糖果电镀清漆 | 高光清漆 | `236 / 148` | `238 / 168` | `230 / 44` | `244 / 240` | `226 / 186` | `44 / 4` | `0.36 / 0.19` |
 | `ceramic_pastel` | 奶油釉面微光 | 高光清漆 | `188 / 18` | `192 / 28` | `204 / 16` | `220 / 212` | `196 / 108` | `48 / 4` | `0.34 / 0.11` |
+| `air_itasha_silk` | 航空丝缎痛机漆 | 空战专用 | `174 / 34` | `182 / 62` | `188 / 20` | `230 / 232` | `192 / 168` | `42 / 4` | `0.38 / 0.10` |
+| `air_stealth_ram` | 五代机吸波隐身 | 空战专用 | `114 / 32` | `132 / 48` | `148 / 22` | `216 / 226` | `144 / 96` | `38 / 3` | `0.46 / 0.12` |
 | `anodized_titanium` | 阳极氧化钛金 | 金属机能 | `176 / 214` | `186 / 224` | `194 / 34` | `226 / 240` | `192 / 218` | `42 / 4` | `0.52 / 0.21` |
 | `bare_aluminum` | 拉丝原铝蒙皮 | 金属机能 | `196 / 226` | `184 / 96` | `198 / 32` | `234 / 242` | `204 / 222` | `42 / 4` | `0.48 / 0.16` |
 | `tactical_satin` | 机能半哑烤漆 | 金属机能 | `146 / 48` | `152 / 56` | `182 / 24` | `178 / 192` | `156 / 92` | `48 / 4` | `0.58 / 0.14` |

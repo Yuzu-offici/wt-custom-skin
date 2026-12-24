@@ -1,7 +1,7 @@
 ---
 name: wt-custom-skin
 description: >-
-  End-to-end 3D precision pipeline for creating War Thunder ground and air vehicle custom skins (UserSkins) using image-driven style & palette derivation, wt-unpack, Blender Cycles GPU 3D projection/AO baking, 8 livery styles x 10 declarative multi-zone PBR _n.dds presets, and classic DX9 A8R8G8B8 export.
+  End-to-end 3D precision pipeline for creating War Thunder ground and air vehicle custom skins (UserSkins) using image-driven style & palette derivation, wt-unpack, Blender Cycles GPU 3D projection/AO baking, 8 livery styles x 12 declarative multi-zone PBR _n.dds presets (including aircraft-calibrated presets, panel lines, pylon/drop-tank matching & global scratch removal), and classic DX9 A8R8G8B8 export.
   Use whenever the user provides reference artwork or asks to design, unpack, paint, polish, refine wheels/tires, pick a livery/PBR style, generate a concept board, or build a War Thunder custom skin / itasha / camouflage for any tank, IFV, wheeled vehicle, aircraft, or helicopter.
 ---
 
@@ -32,15 +32,16 @@ python ./scripts/wt_env.py --doctor
 3. **Mode B — Menu Pick (When no image is provided or user wants a specific genre)**:
    - Query `python ./scripts/wt_skin_toolkit.py --list-styles` and offer the **8 Livery Styles × 10 PBR Surface Finishes** (80 free combinations):
      - **8 Livery Styles**: `itasha_clean`, `astral_elegance`, `cyber_mecha`, `racing_livery`, `splinter_camo`, `historical_realistic`, `stealth_blackgold`, `bare_metal_ace`.
-     - **10 PBR Surface Finishes**: `gloss_porcelain`, `gloss_metallic`, `candy_clearcoat`, `ceramic_pastel`, `anodized_titanium`, `bare_aluminum`, `tactical_satin`, `carbon_stealth`, `weathered_matte`, `desert_dusty`.
+     - **12 PBR Surface Finishes**: `gloss_porcelain`, `gloss_metallic`, `candy_clearcoat`, `ceramic_pastel`, `air_itasha_silk` (空战丝缎痛机), `air_stealth_ram` (五代机吸波隐身), `anodized_titanium`, `bare_aluminum`, `tactical_satin`, `carbon_stealth`, `weathered_matte`, `desert_dusty`.
 
 ## Step 2: Single-Command Unpack, 3D Diagnostic & Pre-Bake
 
-Run [prep_wt_vehicle.py](./scripts/prep_wt_vehicle.py) to unpack LOD 0 glTF + raw textures, group **all** material slots by texture prefix (preventing missed cross-slot assignments), render a 4-view reference sheet, measure left/right UV mirror overlap, auto-cluster wheel axle centers, pre-bake 4K 3D AO & edge bevels, and emit `vehicle_profile.json`:
+Run [prep_wt_vehicle.py](./scripts/prep_wt_vehicle.py) to unpack LOD 0 glTF + raw textures, auto-parse `UserSkins/template_<unit>/<unit>.blk` if present (capturing exact `_c`/`_a` suffix, `from` prefixes, and external pylon/drop-tank/missile slots), group **all** material slots (excluding canopy glass/cockpit/flame on aircraft), render a vehicle-type-specific 4-view reference sheet (Top Planform + Bottom Belly for aircraft), measure UV mirror overlap, auto-cluster wheel axles (ground) or pre-bake 6 aircraft zone masks + `air_mech_protect.png` (air), pre-bake 4K 3D AO & edge bevels, and emit `vehicle_profile.json`:
 ```powershell
 python ./scripts/prep_wt_vehicle.py --unit <unit_id> --model <model_name> --vehicle-type ground
+python ./scripts/prep_wt_vehicle.py --unit <unit_id> --model <model_name> --vehicle-type air [--template-dir <UserSkins/template_unit>]
 ```
-*(Add `--vehicle-type air` for aircraft/helicopters; add `--skip-unpack` or `--skip-ao` for fast re-runs.)*
+*(Add `--skip-unpack` or `--skip-ao` for fast re-runs.)*
 
 ## Step 3: Author High-Resolution Artwork Panels
 
@@ -60,12 +61,15 @@ Use `dsh-blender` MCP (`blender_run(action="submit", kind="headless", engine="CY
 ## Step 5: Multi-Zone PBR `_n.dds` Synthesis & DX9 Export
 
 Import [wt_skin_toolkit.py](./scripts/wt_skin_toolkit.py) in your compose script:
-1. Isolate shared/mirrored UVs and wheel/hub UVs with `isolate_projection_masks()`.
-2. Super-resolve textures (recommended ground targets: Body `4096×4096`, Turret `4096×2048`, Gun `2048×1024` or `1024×1024`, MG `1024×512`) and composite 3D AO + high-frequency micro-rivets + edge bevels via `apply_3d_ao_and_edge(..., preset=bp["pbr_calibrated"])` (mask out edge bevels on rubber tires).
-3. Reconstruct `_n.dds` from unpacked `*_n_normal.png` via `build_normal_dds_from_preset(..., preset=bp["pbr_calibrated"])`.
-4. Export classic 128-byte DX9 `A8R8G8B8` DDS via `write_dx9_dds(..., vehicle_type="ground"|"air")` and generate `<unit_id>.blk` via `write_skin_blk()`.
-- Ground format & 10-preset reference: [wt_dds_pbr_spec.md](./references/wt_dds_pbr_spec.md)
-- Aircraft/Helicopter reference: [aircraft_dds_spec.md](./references/aircraft_dds_spec.md)
+1. Isolate UVs:
+   - Ground: `isolate_projection_masks()` (mirrors + wheel/hub bleed).
+   - Aircraft: `isolate_aircraft_projection_masks()` (6 zones: Top Planform, Bottom Belly, Left/Right Tails, Left/Right Fuselage + mechanical bay/nozzle protection `air_mech_protect.png`), multiply aviation seams via `extract_aircraft_panel_lines()`, and blend native `raw_c` back inside `air_mech_protect.png` (gear bays & exhaust nozzles).
+2. Super-resolve textures (Ground: Body `4096²`, Turret `4096×2048`, Gun `2048×1024`; Aircraft: Airframe `4096²` or `8192²`) and composite 3D AO + high-frequency micro-rivets + edge bevels via `apply_3d_ao_and_edge(..., preset=bp["pbr_calibrated"])`.
+3. Reconstruct `_n.dds` from unpacked `*_n_normal.png` via `build_normal_dds_from_preset(..., preset=bp["pbr_calibrated"], mech_preserve_mask=...)`.
+4. For aircraft, also generate matching pylons/drop tanks/pods via `generate_aircraft_store_textures()` and enable `clean_air_detail=True` in `write_skin_blk()` to remove stock metallic scratch tiling (`aircraft_normal_detail_n*` / `aircraft_metal_detail_c*`).
+5. Export classic 128-byte DX9 `A8R8G8B8` DDS via `write_dx9_dds(..., vehicle_type="ground"|"air")` and generate `<unit_id>.blk` (plus optional variant BLKs) via `write_skin_blk()`.
+- Ground format & 12-preset reference: [wt_dds_pbr_spec.md](./references/wt_dds_pbr_spec.md)
+- Aircraft/Helicopter empirically calibrated guide: [aircraft_dds_spec.md](./references/aircraft_dds_spec.md)
 
 ## Step 6: BBox-Adaptive 6-View Verification & Delivery
 

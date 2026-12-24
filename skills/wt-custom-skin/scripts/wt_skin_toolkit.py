@@ -1,27 +1,30 @@
 """
 War Thunder 3D Custom Skin Production Toolkit (wt_skin_toolkit.py).
 Provides:
-  - 10 declarative PBR material presets (surface finishes)
+  - 12 declarative PBR material presets (10 universal + 2 aircraft-calibrated: air_itasha_silk, air_stealth_ram)
   - 8 declarative livery composition styles (art / layout genres) that can be freely mixed with any PBR preset
-  - Ground (Alpha=0) & Air (Alpha=255 + optional _dmg slots) DX9 A8R8G8B8 DDS writer
+  - Ground (Alpha=0) & Air (Alpha=255, auto _c/_a detection, optional _dmg, pylons/stores, clean detail overrides)
+    128-byte classic DX9 A8R8G8B8 DDS writer
   - Unpacked *_n_normal.png + *_n_metal_rough.png -> multi-zone PBR _n.dds synthesizer
   - NormalY orientation verifier (check_normal_y_orientation)
-  - UV mirror & wheel/hub bleed isolator (isolate_projection_masks)
+  - Ground 4-face & Aircraft 6-zone UV mirror / wheel / mechanical-bay bleed isolators
+  - Aircraft panel-line & rivet extractor + template .blk parser + uniform pylon/drop-tank/pod generator
   - Cycles 3D AO + micro-rivet + bevel edge compositor
-  - Automatic <unit_id>.blk generator
+  - Flexible <unit_id>.blk generator (supports custom from->to maps, multi-variant BLKs, camo_skin_tex param)
   - CLI `--list-styles [--json]` to inspect all selectable styles & PBR presets
 """
 
 import argparse
 import json
 import os
+import re
 import struct
 import numpy as np
 import cv2
 from PIL import Image
 
 
-# ======================== 声明式 10 套 PBR 漆面材质预设 ========================
+# ======================== 声明式 12 套 PBR 漆面材质预设 ========================
 PBR_PRESETS = {
     "gloss_porcelain": {
         "label": "冰瓷钢琴清漆",
@@ -98,6 +101,44 @@ PBR_PRESETS = {
         "gamma":    0.96,
         "edge_strength": 0.11,
         "edge_col": (0.98, 0.95, 0.96),
+    },
+    "air_itasha_silk": {
+        "label": "航空丝缎痛机漆",
+        "category": "空战专用",
+        "sample_hex": "#DCE6F2",
+        "desc": "空战强光校准丝缎航空漆（高空直射不过曝泛白，保留机翼立绘通透度 × 哑光雷达罩 × 高金属尾喷口）",
+        "base":     (174.0, 34.0),
+        "accent":   (182.0, 62.0),
+        "dark":     (78.0,  6.0),     # 雷达罩 / 防眩光罩哑光
+        "art":      (188.0, 20.0),    # 机背与垂尾立绘区：丝缎高光不反白遮脸
+        "metal":    (230.0, 232.0),   # 尾喷口 / 航炮口 / 起落架支柱裸金属
+        "hub":      (192.0, 168.0),
+        "rubber":   (42.0,  4.0),
+        "wood":     (64.0,  0.0),
+        "ao_base":  0.38,
+        "ao_art":   0.10,
+        "gamma":    0.97,
+        "edge_strength": 0.10,
+        "edge_col": (0.90, 0.94, 0.98),
+    },
+    "air_stealth_ram": {
+        "label": "五代机吸波隐身",
+        "category": "空战专用",
+        "sample_hex": "#545A62",
+        "desc": "参照实机 F-35/J-20 吸波涂层（RAM）实测校准：细腻半哑低金属（R=114/B=32）× 锯齿口盖光泽层次",
+        "base":     (114.0, 32.0),
+        "accent":   (132.0, 48.0),
+        "dark":     (84.0,  14.0),
+        "art":      (148.0, 22.0),
+        "metal":    (216.0, 226.0),
+        "hub":      (144.0, 96.0),
+        "rubber":   (38.0,  3.0),
+        "wood":     (54.0,  0.0),
+        "ao_base":  0.46,
+        "ao_art":   0.18,
+        "gamma":    1.00,
+        "edge_strength": 0.12,
+        "edge_col": (0.76, 0.80, 0.85),
     },
     "anodized_titanium": {
         "label": "阳极氧化钛金",
@@ -222,9 +263,10 @@ LIVERY_STYLES = {
         "label": "清透痛车 · 四面精裁",
         "category": "二次元痛车",
         "recommended_pbr": "gloss_porcelain",
-        "alt_pbr": ["ceramic_pastel", "candy_clearcoat", "gloss_metallic"],
+        "recommended_air_pbr": "air_itasha_silk",
+        "alt_pbr": ["air_itasha_silk", "ceramic_pastel", "candy_clearcoat", "gloss_metallic"],
         "palette_rule": "60% 浅明基底 + 25% 氛围辅色 + 10% 深色压边 + 5% 高光金属线",
-        "geometry_motifs": "超椭圆柔边羽化、首上/两侧/车尾四面精裁构图、斜切留白呼吸感、干净标语排版",
+        "geometry_motifs": "超椭圆柔边羽化、首上/两侧/车尾（空战：机背双翼+双垂尾+机腹）精裁构图、干净标语排版",
         "desc": "突出角色面部清晰度与通透质感，大面积干净主漆留白配极简几何切线，杜绝杂乱堆叠。",
         "notes": [
             "首上斜面：高明度干净主底漆 + 居中角色特写（避开观察窗与折角）",
@@ -232,12 +274,19 @@ LIVERY_STYLES = {
             "炮塔与武器：前脸深色骨架压重 + 顶面主题徽记 + 抛光金属制退器",
             "车尾与轮组：无遮挡区域居中车尾图 + 3D 径向低反光黑胶胎与定制金属轮毂",
         ],
+        "air_notes": [
+            "机背与双主翼：高明度干净航空丝缎底漆 + 横跨机背/主翼核心角色立绘 + 保留 4K 蒙皮缝线",
+            "双垂尾与进气道：左右垂尾独立正向立绘与工业编号（100% 隔离镜像反字）",
+            "机腹与防眩光：机腹简洁主副色对称过渡 + 哑光深色雷达罩与防眩光机鼻",
+            "挂载与机械保护：保留原版起落架舱/尾喷口金属细节 + 配套挂架/副油箱/去划痕细节覆写",
+        ],
     },
     "astral_elegance": {
         "label": "星轨礼服 · 典雅几何",
         "category": "二次元痛车",
         "recommended_pbr": "gloss_metallic",
-        "alt_pbr": ["gloss_porcelain", "carbon_stealth"],
+        "recommended_air_pbr": "air_itasha_silk",
+        "alt_pbr": ["gloss_porcelain", "air_itasha_silk", "carbon_stealth"],
         "palette_rule": "50% 深邃宝蓝/星渊底 + 28% 礼服亮蓝/冰青 + 14% 珍珠冷白 + 8% 香槟金镀层",
         "geometry_motifs": "炮塔星盘同心金环、对角斜切几何棱面、极细 2px 香槟金/冷银镶边、渐变星空暗纹",
         "desc": "融合深邃珠光车漆、精密星盘同心环与镜面香槟金收边，兼顾高贵礼服感与军事几何张力。",
@@ -247,12 +296,19 @@ LIVERY_STYLES = {
             "炮塔与武器：顶面逐像素星轨同心金环 + 炮管阶梯镀金环带 + 镜面制退器",
             "车尾与轮组：提亮车尾过渡区块 + 3D 径向深蓝锻造轮毂配金属外唇环",
         ],
+        "air_notes": [
+            "机背与双主翼：对称斜切深蓝/冷白翼面分层 + 极细香槟金镶边与星盘暗纹",
+            "双垂尾与进气道：垂尾高贵角色半身与星轨徽记 + 进气道鎏金细线收边",
+            "机腹与防眩光：深邃星渊机腹配金色对称导流线条 + 哑黑防眩光机鼻",
+            "挂载与机械保护：保留原版尾喷口与舱内机械 + 配套星渊蓝金副油箱与挂架",
+        ],
     },
     "cyber_mecha": {
         "label": "赛博机甲 · 工业铭文",
         "category": "机能科幻",
         "recommended_pbr": "anodized_titanium",
-        "alt_pbr": ["tactical_satin", "carbon_stealth"],
+        "recommended_air_pbr": "air_stealth_ram",
+        "alt_pbr": ["tactical_satin", "air_stealth_ram", "carbon_stealth"],
         "palette_rule": "55% 冷灰/钛钢底 + 25% 炭黑结构块 + 12% 冰青/电蓝信号带 + 8% 警示亮黄/橙",
         "geometry_motifs": "硬边多边形装甲分缝、斜向警示条纹、工业编号/机身铭文（NO STEP / CAUTION）、棱边冷银高光",
         "desc": "硬核工业机能美学，用 4K 逐像素硬边折线与精密技术铭文强化装甲块面层次，适合现代战车与战机。",
@@ -262,12 +318,19 @@ LIVERY_STYLES = {
             "炮塔与武器：炭黑炮盾骨架 + 光学设备周边高对比信号条 + 钛金拉丝炮管",
             "车尾与轮组：散热口周边警示涂装 + 哑光黑胶胎配阳极氧化钛灰轮毂",
         ],
+        "air_notes": [
+            "机背与双主翼：硬边多边形机翼分块 + 翼面 NO STEP 工业铭文与高对比信号带",
+            "双垂尾与进气道：垂尾战术编号与进气道口警示三角标 + 独立镜像防反字",
+            "机腹与防眩光：机腹模块化分缝涂装 + 雷达罩吸波哑光分界线",
+            "挂载与机械保护：保留起落架舱/喷口原生金属 + 配套钛灰工业风吊舱/挂架与去划痕覆写",
+        ],
     },
     "racing_livery": {
         "label": "赛车拉花 · 竞速条纹",
         "category": "竞速潮流",
         "recommended_pbr": "candy_clearcoat",
-        "alt_pbr": ["gloss_porcelain", "carbon_stealth"],
+        "recommended_air_pbr": "air_itasha_silk",
+        "alt_pbr": ["gloss_porcelain", "air_itasha_silk", "carbon_stealth"],
         "palette_rule": "50% 糖果主色漆 + 25% 碳黑/冷白对比色 + 18% 高速斜切拉花 + 7% 荧光点缀",
         "geometry_motifs": "车头至车尾贯通双赛车条纹、流线动感斜切色带、车号方框铭牌、高对比轮毂外唇光环",
         "desc": "借鉴 GT 赛车与超跑拉花构图，用贯穿全车的动感速度条纹与撞色轮毂让重装甲呈现极致速度感。",
@@ -277,27 +340,41 @@ LIVERY_STYLES = {
             "炮塔与武器：流线侧翼拉花延伸 + 撞色炮管分段条纹 + 镜面镀铬制退器",
             "车尾与轮组：车尾大号赛号与尾翼色带 + 黑胶胎配高饱和撞色轮毂外唇环",
         ],
+        "air_notes": [
+            "机背与双主翼：机头至尾椎贯通高速双条纹 + 翼尖大角度动感撞色拉花",
+            "双垂尾与进气道：垂尾醒目赛号与车队徽章 + 机身侧流线拉花",
+            "机腹与防眩光：机腹对称高速识别条纹 + 哑黑防眩光机鼻罩",
+            "挂载与机械保护：保留尾喷口金属光泽 + 副油箱与挂架同色系拉花配套",
+        ],
     },
     "splinter_camo": {
         "label": "现代几何 · 碎裂迷彩",
         "category": "现代战术",
         "recommended_pbr": "tactical_satin",
-        "alt_pbr": ["weathered_matte", "anodized_titanium"],
+        "recommended_air_pbr": "air_stealth_ram",
+        "alt_pbr": ["air_stealth_ram", "weathered_matte", "anodized_titanium"],
         "palette_rule": "40% 主迷彩底色 + 30% 中度冷灰/蓝灰 + 20% 深色折线块 + 10% 浅色破形块",
-        "geometry_motifs": "4K 逐像素无锯齿大三角/折线碎裂迷彩（瑞典 M90 / 俄军苏-57 / 现代数码风）、低可视编号",
-        "desc": "利用 ShaderNode Position 逐像素数学切割生成绝对锐利的 4K 几何碎裂迷彩，彻底告别低清锯齿与原版油污。",
+        "geometry_motifs": "4K 逐像素无锯齿大三角/折线碎裂迷彩（瑞典 M90 / 俄军苏-57 / 像素数码风）、低可视编号",
+        "desc": "利用 ShaderNode Position 逐像素数学切割生成绝对锐利的 4K 几何碎裂/数码迷彩，告别低清锯齿与油污。",
         "notes": [
             "首上斜面：多角度锐利几何碎裂迷彩无缝跨面板延伸 + 低可视战术编号",
             "左右侧甲：3–4 色冷暖平衡破形几何块 + 干净半哑光无脏斑烤漆质感",
             "炮塔与武器：连贯碎裂迷彩覆盖炮塔与炮管 + 细节螺丝/焊缝保留原版法线",
             "车尾与轮组：全车统一迷彩收尾 + 纯黑低反光橡胶胎与半哑战术涂装轮毂",
         ],
+        "air_notes": [
+            "机背与双主翼：全翼面无缝 4K 碎裂/像素迷彩（参照苏-30SM2/苏-57 数码迷彩）+ 清晰蒙皮缝线",
+            "双垂尾与进气道：垂尾连贯迷彩破形 + 低可视空军机徽与战术编号",
+            "机腹与防眩光：浅灰蓝低可视反影机腹 + 哑光雷达罩分界",
+            "挂载与机械保护：保留原生尾喷口/起落架舱 + 配套低可视哑光挂架与副油箱",
+        ],
     },
     "historical_realistic": {
         "label": "历史写实 · 原厂战损",
         "category": "写实军事",
         "recommended_pbr": "weathered_matte",
-        "alt_pbr": ["desert_dusty", "tactical_satin"],
+        "recommended_air_pbr": "air_stealth_ram",
+        "alt_pbr": ["desert_dusty", "tactical_satin", "air_stealth_ram"],
         "palette_rule": "75% 考证军用标准主漆 + 15% 战术识别带/双色迷彩 + 10% 棱边露钢与真实阴影",
         "geometry_motifs": "考证部队 tactical number、识别白带/条纹、强 3D AO 缝隙积灰、金属棱角轻微掉漆露钢",
         "desc": "还原真实部队历史涂装与干净写实旧化，保留全部 4K 铆钉焊缝法线，同时清除游戏自带的低分辨率糊斑。",
@@ -307,12 +384,19 @@ LIVERY_STYLES = {
             "炮塔与武器：炮塔战术标号/识别带 + 炮口熏黑自然过渡 + 裸金属机枪件",
             "车尾与轮组：排气管与散热网自然加深 + 重哑光防滑橡胶胎与军用涂装轮毂",
         ],
+        "air_notes": [
+            "机背与双主翼：考证空军标准灰/迷彩基调 + 真实 4K 蒙皮缝线与温和口盖色差",
+            "双垂尾与进气道：考证中队垂尾徽记、战术机号与空军标识（无镜像倒字）",
+            "机腹与防眩光：标准低可视浅色机腹 + 航炮口/减速板自然轻度旧化",
+            "挂载与机械保护：保留原版机械内腔 + 配套军标挂架/副油箱/导弹涂装",
+        ],
     },
     "stealth_blackgold": {
         "label": "暗夜黑武士 · 极简黑金",
         "category": "极简奢华",
         "recommended_pbr": "carbon_stealth",
-        "alt_pbr": ["gloss_metallic", "anodized_titanium"],
+        "recommended_air_pbr": "air_stealth_ram",
+        "alt_pbr": ["air_stealth_ram", "gloss_metallic", "anodized_titanium"],
         "palette_rule": "80% 暗夜碳黑/曜石黑 + 12% 深枪灰结构层 + 8% 香槟金/赤红极细切边",
         "geometry_motifs": "通体曜石黑多层级反光差（哑光黑 vs 抛光黑）、极细香槟金棱线与徽章、零冗余视觉噪点",
         "desc": "以“同色不同光泽”的极简黑武士美学为核心，通过碳黑与亮黑层次叠加极细镜面金线打造高级压迫感。",
@@ -322,12 +406,19 @@ LIVERY_STYLES = {
             "炮塔与武器：曜石黑炮塔配镜面香槟金炮口环与同心微徽章",
             "车尾与轮组：全黑低反光橡胶胎 + 暗枪灰锻造轮毂配极细香槟金外唇环",
         ],
+        "air_notes": [
+            "机背与双主翼：深邃暗夜碳黑蒙皮配锯齿口盖光泽层次 + 极细香槟金翼缘线",
+            "双垂尾与进气道：曜石黑垂尾烫金徽章 + 进气道边条极细赤红/香槟金切边",
+            "机腹与防眩光：全黑低反光隐身机腹 + 雷达罩分界微光差",
+            "挂载与机械保护：全黑化挂架/吊舱/副油箱（配套统一干净 _n.dds 与去划痕覆写）",
+        ],
     },
     "bare_metal_ace": {
         "label": "王牌银翼 · 原铝涂装",
         "category": "空战经典",
         "recommended_pbr": "bare_aluminum",
-        "alt_pbr": ["gloss_metallic", "candy_clearcoat"],
+        "recommended_air_pbr": "bare_aluminum",
+        "alt_pbr": ["gloss_metallic", "candy_clearcoat", "air_itasha_silk"],
         "palette_rule": "68% 多板色差拉丝原铝 + 20% 机鼻/翼尖高可视识别色 + 12% 闪电带与王牌徽章",
         "geometry_motifs": "蒙皮分板轻微明度色差、防眩光哑黑机鼻罩、高可视赤红/宝蓝闪电翼尖带、垂直尾翼徽章",
         "desc": "专为空战飞机与金属原色载具打造，突出真实航空蒙皮金属反射、防眩光机鼻与高识别度王牌条纹。",
@@ -336,6 +427,12 @@ LIVERY_STYLES = {
             "机身与进气道：拉丝原铝蒙皮分板微色差 + 贯通机身闪电条纹与战术编号",
             "主翼与尾翼：高可视翼尖识别带 + 垂直尾翼主题/角色徽章 + Alpha=255 规范",
             "起落架与战损：全金属起落架支柱 + 哑黑机轮 + 可选同步输出 _dmg 战损贴图",
+        ],
+        "air_notes": [
+            "机背与双主翼：分板色差拉丝原铝蒙皮 + 高可视翼尖识别带 + 清晰 4K 铆钉接缝",
+            "双垂尾与进气道：贯通机身闪电条纹 + 垂尾王牌中队徽章（独立防镜像）",
+            "机腹与防眩光：全原铝反射机腹 + 座舱前哑黑防眩光带",
+            "挂载与机械保护：保留原生起落架/喷口金属 + 银翼风配套副油箱/挂架与去划痕细节",
         ],
     },
 }
@@ -375,6 +472,7 @@ def list_livery_styles():
             "label": v["label"],
             "category": v["category"],
             "recommended_pbr": v["recommended_pbr"],
+            "recommended_air_pbr": v.get("recommended_air_pbr", v["recommended_pbr"]),
             "alt_pbr": v["alt_pbr"],
             "palette_rule": v["palette_rule"],
             "desc": v["desc"],
@@ -383,15 +481,16 @@ def list_livery_styles():
     }
 
 
-def resolve_style_combo(style=None, pbr_preset=None):
+def resolve_style_combo(style=None, pbr_preset=None, vehicle_type="ground"):
     """
     解析“涂装流派 × PBR 材质预设”自由组合：
-    - 仅指定 style 时，自动采用该流派的 recommended_pbr
+    - 仅指定 style 时，按 vehicle_type 自动采用 ground/air 对应的最佳推荐 PBR
     - 同时指定 style 与 pbr_preset 时，允许任意跨风格自由混搭
     """
     st_key = style or "itasha_clean"
     st = get_livery_style(st_key)
-    pbr_key = pbr_preset or st["recommended_pbr"]
+    default_pbr = st.get("recommended_air_pbr", st["recommended_pbr"]) if vehicle_type == "air" else st["recommended_pbr"]
+    pbr_key = pbr_preset or default_pbr
     pbr = get_pbr_preset(pbr_key)
     return st_key, st, pbr_key, pbr
 
@@ -406,6 +505,7 @@ def load_design_blueprint(blueprint_path):
     role_map = {item["role"]: item for item in bp.get("palette_roles", [])}
     return {
         "raw": bp,
+        "vehicle_type": bp.get("vehicle_type", "ground"),
         "style": bp["selected"]["style"],
         "pbr_preset": bp["selected"]["pbr_preset"],
         "pbr_calibrated": bp["pbr_calibrated"],
@@ -430,7 +530,7 @@ def load_gray(path, size=None):
 
 
 def radial_soft_mask(img_rgba, rx=0.49, ry=0.49, feather=0.26):
-    """超椭圆柔和羽化蒙版，将立绘自然过渡至车体涂装背景。"""
+    """超椭圆柔和羽化蒙版，将立绘自然过渡至载具涂装背景。"""
     arr = np.array(img_rgba, dtype=np.float32)
     h, w, _ = arr.shape
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
@@ -454,6 +554,33 @@ def extract_micro_detail(raw_rgb, detect_wood=False):
     wood = ((r > g * 1.18) & (r > b * 1.35) & (r > 0.15)).astype(np.float32)
     wood = cv2.GaussianBlur(wood, (7, 7), 0)
     return hi, wood
+
+
+def extract_aircraft_panel_lines(raw_albedo_rgb, raw_normal_rgb=None, line_strength=0.42):
+    """
+    专为战机打造：联合提取原版航空蒙皮的精密接缝线、铆钉点阵与检修口盖线条，
+    完全滤除原版低频迷彩斑块与污渍，返回可直接乘到新漆面的亮度调制因子 [0.68..1.06]。
+    """
+    lum = (0.299 * raw_albedo_rgb[:, :, 0] + 0.587 * raw_albedo_rgb[:, :, 1] + 0.114 * raw_albedo_rgb[:, :, 2]).astype(np.float32)
+    blur_fine = cv2.GaussianBlur(lum, (0, 0), sigmaX=3.0)
+    # Only keep fine dark panel seams & rivets (suppress broad camo color changes)
+    dark_seams = np.clip((blur_fine - lum) / np.maximum(blur_fine, 0.12), 0.0, 0.45)
+
+    if raw_normal_rgb is not None:
+        h, w = lum.shape
+        n_arr = raw_normal_rgb
+        if n_arr.shape[:2] != (h, w):
+            n_arr = cv2.resize(n_arr, (w, h), interpolation=cv2.INTER_LINEAR)
+        nx = np.abs(n_arr[:, :, 0] - 0.5)
+        ny = np.abs(n_arr[:, :, 1] - 0.5)
+        n_mag = np.sqrt(nx * nx + ny * ny)
+        # Sharp normal creases correspond to physical aircraft panel seams & flush rivets
+        n_seams = np.clip((n_mag - 0.045) * 2.2, 0.0, 0.55)
+        combined = np.maximum(dark_seams, n_seams * 0.85)
+    else:
+        combined = dark_seams
+
+    return np.clip(1.0 - combined * line_strength, 0.68, 1.04)
 
 
 def check_normal_y_orientation(norm_png_path, ao_png_path=None):
@@ -484,7 +611,7 @@ def check_normal_y_orientation(norm_png_path, ao_png_path=None):
 
 def isolate_projection_masks(m_left, m_right, m_front, m_rear, m_lfull, m_rfull, wheel_mask=None, dil_lr=9, dil_wheel=15):
     """
-    100% 隔离左右镜像共享 UV 与轮胎/轮毂共享 UV，避免镜像倒字与轮毂串图。
+    陆战 4 面隔离：100% 隔离左右镜像共享 UV 与轮胎/轮毂共享 UV，避免镜像倒字与轮毂串图。
     返回 (m_l, m_r, m_f, m_b, art_union)
     """
     k_lr = np.ones((dil_lr, dil_lr), np.uint8)
@@ -506,12 +633,46 @@ def isolate_projection_masks(m_left, m_right, m_front, m_rear, m_lfull, m_rfull,
     return m_l, m_r, m_f, m_b, art_union
 
 
+def isolate_aircraft_projection_masks(
+    m_top, m_bottom, m_tail_l, m_tail_r, m_side_l, m_side_r,
+    m_lfull, m_rfull, mech_protect=None, dil_lr=9, dil_mech=9
+):
+    """
+    空战 6 区域高精度隔离：
+      - 隔离左右垂尾 / 进气道镜像共享 UV（防止垂尾标语或机徽倒字）
+      - 隔离机背（top）与机腹（bottom）投影互穿
+      - 扣除外露机械保护区（起落架舱、尾喷口、进气道深腔、机轮），保留原版机械金属细节
+    返回 (top, bottom, tail_l, tail_r, side_l, side_r, art_union)
+    """
+    k_lr = np.ones((dil_lr, dil_lr), np.uint8)
+    rfull_dil = cv2.dilate((m_rfull > 0.25).astype(np.uint8), k_lr).astype(np.float32)
+    lfull_dil = cv2.dilate((m_lfull > 0.25).astype(np.uint8), k_lr).astype(np.float32)
+
+    if mech_protect is not None:
+        k_m = np.ones((dil_mech, dil_mech), np.uint8)
+        not_mech = 1.0 - cv2.dilate((mech_protect > 0.20).astype(np.uint8), k_m).astype(np.float32)
+    else:
+        not_mech = 1.0
+
+    # Priority: vertical tails & fuselage sides (strictly un-mirrored) -> top planform -> bottom belly
+    tl = cv2.GaussianBlur(np.clip(m_tail_l * (1.0 - rfull_dil) * not_mech, 0.0, 1.0), (5, 5), 0)
+    tr = cv2.GaussianBlur(np.clip(m_tail_r * (1.0 - lfull_dil) * not_mech, 0.0, 1.0), (5, 5), 0)
+    sl = cv2.GaussianBlur(np.clip(m_side_l * (1.0 - rfull_dil) * (1.0 - tl) * not_mech, 0.0, 1.0), (5, 5), 0)
+    sr = cv2.GaussianBlur(np.clip(m_side_r * (1.0 - lfull_dil) * (1.0 - tr) * not_mech, 0.0, 1.0), (5, 5), 0)
+    vert_u = np.clip(tl + tr + sl + sr, 0.0, 1.0)
+
+    tp = cv2.GaussianBlur(np.clip(m_top * (1.0 - vert_u) * not_mech, 0.0, 1.0), (5, 5), 0)
+    bt = cv2.GaussianBlur(np.clip(m_bottom * (1.0 - np.clip(vert_u + tp, 0.0, 1.0)) * not_mech, 0.0, 1.0), (5, 5), 0)
+    art_union = np.clip(vert_u + tp + bt, 0.0, 1.0)
+    return tp, bt, tl, tr, sl, sr, art_union
+
+
 def apply_3d_ao_and_edge(
     col, ao_3d, micro_hi, edge_wear=None, art_mask=None,
     preset=None, ao_base=None, ao_art=None, gamma=None,
     edge_strength=None, edge_col=None
 ):
-    """合成 Cycles 真实 3D AO、高频铆钉微细节与装甲棱角金属倒角高光。"""
+    """合成 Cycles 真实 3D AO、高频铆钉/蒙皮缝线微细节与装甲棱角金属倒角高光。"""
     p = get_pbr_preset(preset) if isinstance(preset, str) else (preset or PBR_PRESETS["gloss_porcelain"])
     _ao_base = p["ao_base"] if ao_base is None else ao_base
     _ao_art  = p["ao_art"]  if ao_art  is None else ao_art
@@ -539,7 +700,7 @@ def write_dx9_dds(rgb_or_bgra, out_path, is_bgra=False, vehicle_type="ground", a
     """
     输出战雷 100% 兼容的 128 字节经典 DX9 A8R8G8B8 未压缩 DDS（无 DX10 扩展头）。
     - ground 陆战载具 _c.dds 自动采用 alpha_val=0（100% 覆盖默认平铺迷彩）
-    - air 空战载具 _c.dds 自动采用 alpha_val=255（避免透明蒙版异常）
+    - air 空战载具 _c.dds / _a.dds 自动采用 alpha_val=255（完全不透明，实测 F-18/F-35/JAS-39/F-2A 全为 255）
     """
     if alpha_val is None:
         alpha_val = 0 if vehicle_type == "ground" else 255
@@ -564,6 +725,7 @@ def write_dx9_dds(rgb_or_bgra, out_path, is_bgra=False, vehicle_type="ground", a
         32, 0x41, 0, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000,
         0x1000, 0, 0, 0, 0
     )
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, 'wb') as f:
         f.write(header)
         f.write(bgra.tobytes())
@@ -575,10 +737,11 @@ def build_normal_dds_from_preset(
     preset="gloss_porcelain",
     accent_mask=None, dark_mask=None, art_mask=None,
     metal_mask=None, hub_mask=None, rubber_mask=None, wood_mask=None,
-    edge_mask=None, flip_normal_y=False
+    edge_mask=None, mech_preserve_mask=None, flip_normal_y=False
 ):
     """
     基于 wt-unpack 导出的 *_n_normal.png 与 *_n_metal_rough.png，按声明式 PBR 预设无损重构 DX9 _n.dds。
+    若传入 mech_preserve_mask（空战起落架舱/尾喷口等机械保护区），则在该区域平滑保留原版金属度与光滑度。
     """
     p = get_pbr_preset(preset) if isinstance(preset, str) else preset
     tw, th = target_size
@@ -613,12 +776,18 @@ def build_normal_dds_from_preset(
         m_all = np.clip(np.maximum(m_all, metal_mask), 0.0, 1.0)
     _apply(m_all, p["metal"])
 
-    # 橡胶胎优先覆盖（避免胎面泛塑料高光），随后叠加金属轮毂与镜面光环
+    # 橡胶胎优先覆盖，随后叠加金属轮毂与镜面光环
     _apply(rubber_mask, p["rubber"])
     _apply(wood_mask, p["wood"])
     _apply(hub_mask, p["hub"])
     if metal_mask is not None and hub_mask is not None:
         _apply(np.clip(metal_mask * hub_mask, 0.0, 1.0), p["metal"])
+
+    # 空战机械内腔/尾喷口保护区：平滑保留原版金属度与光滑度
+    if mech_preserve_mask is not None:
+        mp = np.clip(mech_preserve_mask, 0.0, 1.0)
+        R = R * (1.0 - mp) + orig_sm * mp
+        B = B * (1.0 - mp) + orig_met * mp
 
     ny = (255 - n_rgb[:, :, 1]) if flip_normal_y else n_rgb[:, :, 1]
     bgra = np.empty((th, tw, 4), dtype=np.uint8)
@@ -629,37 +798,228 @@ def build_normal_dds_from_preset(
     write_dx9_dds(bgra, out_n_path, is_bgra=True)
 
 
-def write_skin_blk(skin_dir, unit_id, tex_prefixes, vehicle_type="ground", include_dmg=False):
+def write_clean_aircraft_detail_overrides(skin_dir, size=512):
     """
-    自动生成 <unit_id>.blk：
+    生成空战全局去划痕/去噪点覆写贴图（参考真实高端战机涂装规范）：
+      - aircraft_normal_detail_n.dds / aircraft_normal_detail_lo_n.dds：纯净中性平坦法线，消除默认金属微划痕噪点
+      - aircraft_metal_detail_c.dds：中性均匀微底，消除默认刮痕斑驳
+    返回可直接传入 write_skin_blk(replace_pairs=...) 的映射列表。
+    """
+    os.makedirs(skin_dir, exist_ok=True)
+    # Neutral flat tangent normal (Nx=128, Ny=128, R=128, B=255 or neutral 128)
+    bgra_n = np.empty((size, size, 4), dtype=np.uint8)
+    bgra_n[:, :, 0] = 128  # B
+    bgra_n[:, :, 1] = 128  # G = Ny
+    bgra_n[:, :, 2] = 128  # R
+    bgra_n[:, :, 3] = 128  # A = Nx
+    write_dx9_dds(bgra_n, os.path.join(skin_dir, "aircraft_normal_detail_n.dds"), is_bgra=True)
+
+    # Neutral clean metal detail albedo (neutral grey 128, Alpha=255)
+    rgb_m = np.full((size, size, 3), 128.0 / 255.0, dtype=np.float32)
+    write_dx9_dds(rgb_m, os.path.join(skin_dir, "aircraft_metal_detail_c.dds"), vehicle_type="air")
+
+    return [
+        ("aircraft_normal_detail_n*", "aircraft_normal_detail_n.dds"),
+        ("aircraft_normal_detail_lo_n*", "aircraft_normal_detail_n.dds"),
+        ("aircraft_metal_detail_c*", "aircraft_metal_detail_c.dds"),
+        ("aircraft_metal_scratch_detail_c*", "aircraft_metal_detail_c.dds"),
+    ]
+
+
+def generate_aircraft_store_textures(
+    skin_dir, store_prefixes, base_rgb, accent_rgb=None,
+    pbr_preset="air_itasha_silk", tex_size=(1024, 512)
+):
+    """
+    为战机外挂物（挂架 pylon、副油箱 drop_tank、吊舱 pod、发射架 launcher、导弹 missile）
+    一键生成与整机色板协调的纯净 _c.dds 与共用干净 _n.dds，杜绝机腹挂满突兀原版灰白挂载。
+    返回可直接并入 write_skin_blk(replace_pairs=...) 的替换列表。
+    """
+    os.makedirs(skin_dir, exist_ok=True)
+    p = get_pbr_preset(pbr_preset) if isinstance(pbr_preset, str) else pbr_preset
+    tw, th = tex_size
+
+    # Shared clean flat-normal _n.dds for uniform stores
+    bgra_n = np.empty((512, 512, 4), dtype=np.uint8)
+    bgra_n[:, :, 0] = int(np.clip(p["base"][1], 0, 240))    # Metallic
+    bgra_n[:, :, 1] = 128                                    # Ny
+    bgra_n[:, :, 2] = int(np.clip(p["base"][0], 20, 240))   # Smoothness
+    bgra_n[:, :, 3] = 128                                    # Nx
+    shared_n_name = "air_stores_clean_n.dds"
+    write_dx9_dds(bgra_n, os.path.join(skin_dir, shared_n_name), is_bgra=True)
+
+    br = np.array([c / 255.0 for c in base_rgb], dtype=np.float32)
+    ar = np.array([c / 255.0 for c in (accent_rgb or base_rgb)], dtype=np.float32)
+
+    pairs = []
+    for raw_pref in store_prefixes:
+        pref = raw_pref.rstrip("*").removesuffix("_c").removesuffix("_a")
+        kl = pref.lower()
+        # Drop tanks & pods get a crisp subtle accent band; pylons stay sleek solid base coat
+        arr = np.broadcast_to(br[None, None, :], (th, tw, 3)).copy()
+        if any(k in kl for k in ("drop_tank", "pod", "missile")):
+            y0, y1 = int(th * 0.44), int(th * 0.56)
+            arr[y0:y1, :, :] = ar
+        out_c = f"{pref}_c.dds"
+        write_dx9_dds(arr, os.path.join(skin_dir, out_c), vehicle_type="air")
+        pairs.append((f"{pref}_c*", out_c))
+        pairs.append((f"{pref}_n*", shared_n_name))
+    return pairs
+
+
+def parse_template_blk(blk_path):
+    """
+    解析 War Thunder 游戏车库生成的 template_<unit>/<unit>.blk（或社区空战 .blk），
+    精准提取机身主贴图槽（含真实后缀 _c 或 _a）、挂载/副油箱/导弹槽、全局细节槽与战损槽。
+    """
+    txt = open(blk_path, "r", encoding="utf-8-sig", errors="ignore").read()
+    blocks = re.findall(r'replace_tex\s*\{([^}]*)\}', txt, flags=re.IGNORECASE | re.DOTALL)
+    entries = []
+    for blk in blocks:
+        m_from = re.search(r'from:t\s*=\s*"([^"]+)"', blk)
+        m_to = re.search(r'to:t\s*=\s*"([^"]+)"', blk)
+        m_param = re.search(r'param:t\s*=\s*"([^"]+)"', blk)
+        if m_from and m_to:
+            entries.append({
+                "from": m_from.group(1),
+                "to": m_to.group(1),
+                "param": m_param.group(1) if m_param else None,
+            })
+
+    airframe_albedo = None
+    airframe_normal = None
+    store_prefixes = []
+    detail_slots = []
+    dmg_slots = []
+    seen_stores = set()
+
+    store_kw = ("pylon", "drop_tank", "launcher", "adapter", "missile", "pod", "aim_", "aam", "agm_", "bomb", "rocket")
+    detail_kw = ("aircraft_normal_detail", "aircraft_metal_detail", "aircraft_metal_scratch", "jet_flame")
+
+    for e in entries:
+        fr = e["from"]
+        fl = fr.lower()
+        if any(k in fl for k in detail_kw):
+            detail_slots.append(e)
+            continue
+        if "_dmg" in fl:
+            dmg_slots.append(e)
+            continue
+        if any(k in fl for k in store_kw):
+            base = re.sub(r'(_c|_a|_n)\*?$', '', fr, flags=re.IGNORECASE)
+            if base not in seen_stores:
+                seen_stores.add(base)
+                store_prefixes.append(base)
+            continue
+        if re.search(r'_c\*?$', fl) or re.search(r'_a\*?$', fl):
+            if airframe_albedo is None:
+                airframe_albedo = e
+        elif re.search(r'_n\*?$', fl):
+            if airframe_normal is None:
+                airframe_normal = e
+
+    albedo_suffix = "c"
+    airframe_from_prefix = None
+    if airframe_albedo:
+        m = re.match(r'^(.+)_([ca])\*?$', airframe_albedo["from"], flags=re.IGNORECASE)
+        if m:
+            airframe_from_prefix = m.group(1)
+            albedo_suffix = m.group(2).lower()
+
+    normal_from_prefix = None
+    if airframe_normal:
+        m = re.match(r'^(.+)_n\*?$', airframe_normal["from"], flags=re.IGNORECASE)
+        if m:
+            normal_from_prefix = m.group(1)
+
+    return {
+        "blk_path": str(blk_path),
+        "airframe_from_prefix": airframe_from_prefix,
+        "normal_from_prefix": normal_from_prefix or airframe_from_prefix,
+        "albedo_suffix": albedo_suffix,
+        "uses_camo_param": any(e["param"] == "camo_skin_tex" for e in entries),
+        "store_prefixes": store_prefixes,
+        "detail_slots": detail_slots,
+        "dmg_slots": dmg_slots,
+        "all_entries": entries,
+    }
+
+
+def write_skin_blk(
+    skin_dir, unit_id, tex_prefixes=None, vehicle_type="ground",
+    include_dmg=False, albedo_suffix="auto",
+    replace_pairs=None, clean_air_detail=False,
+    use_camo_param=False, extra_unit_blks=None
+):
+    """
+    自动生成 <unit_id>.blk（及可选多衍生型号 .blk）：
       - ground: 替换每个前缀的 _c* 与 _n*
-      - air:    替换 _a* / _c* 与 _n*，可选附加 _a_dmg* / _c_dmg* / _n_dmg* 战损贴图槽
+      - air:    默认现代战机采用 _c* + _n*（实测 F-18/F-35/JAS-39/Su-30/F-2A 均为 _c*），
+                兼容早期飞机指定 albedo_suffix="a"；可选附加 _dmg 战损槽、外挂物映射、
+                全局去划痕细节覆写（clean_air_detail=True）及 param:t="camo_skin_tex"。
+      - replace_pairs: 显式 [(from_pattern, to_filename), ...] 列表，支持 from 与 to 不同名
+        （例如 ("saab_jas39c_hungary_c*", "jas39c_c.dds")）。
     """
-    lines = ['name:t="user"', '']
-    for p in tex_prefixes:
+    os.makedirs(skin_dir, exist_ok=True)
+    suf = ("c" if albedo_suffix == "auto" else albedo_suffix.lower())
+    all_pairs = []
+
+    for p in (tex_prefixes or []):
         if vehicle_type == "air":
-            pairs = [(f"{p}_a*", f"{p}_a.dds"), (f"{p}_n*", f"{p}_n.dds")]
+            all_pairs.append((f"{p}_{suf}*", f"{p}_{suf}.dds"))
+            all_pairs.append((f"{p}_n*", f"{p}_n.dds"))
             if include_dmg:
-                pairs.extend([(f"{p}_a_dmg*", f"{p}_a_dmg.dds"), (f"{p}_n_dmg*", f"{p}_n_dmg.dds")])
+                all_pairs.append((f"{p}_{suf}_dmg*", f"{p}_{suf}_dmg.dds"))
+                all_pairs.append((f"{p}_n_dmg*", f"{p}_n_dmg.dds"))
         else:
-            pairs = [(f"{p}_c*", f"{p}_c.dds"), (f"{p}_n*", f"{p}_n.dds")]
-        for frm, to in pairs:
+            all_pairs.append((f"{p}_c*", f"{p}_c.dds"))
+            all_pairs.append((f"{p}_n*", f"{p}_n.dds"))
+
+    if replace_pairs:
+        all_pairs.extend(replace_pairs)
+
+    if vehicle_type == "air" and clean_air_detail:
+        detail_pairs = write_clean_aircraft_detail_overrides(skin_dir)
+        existing_from = {f for f, _ in all_pairs}
+        for df, dt in detail_pairs:
+            if df not in existing_from:
+                all_pairs.append((df, dt))
+
+    def _emit_blk(target_unit_id, pairs_list):
+        lines = ['name:t="user"', '']
+        for frm, to in pairs_list:
             lines.append('replace_tex{')
             lines.append(f'  from:t="{frm}"')
             lines.append(f'  to:t="{to}"')
+            if use_camo_param and not any(k in frm.lower() for k in ("detail", "flame", "pylon", "missile", "drop_tank")):
+                lines.append('  param:t="camo_skin_tex"')
             lines.append('}')
             lines.append('')
-    out_blk = os.path.join(skin_dir, f"{unit_id}.blk")
-    with open(out_blk, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(lines))
-    print(f"WROTE BLK: {out_blk}")
+        out_blk = os.path.join(skin_dir, f"{target_unit_id}.blk")
+        with open(out_blk, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines))
+        print(f"WROTE BLK: {out_blk} ({len(pairs_list)} entries)")
+
+    _emit_blk(unit_id, all_pairs)
+
+    # Support multi-variant aircraft skin packages (e.g. f_2a + f_2a_adtw, fa_18c_early + fa_18d_late_malaysia)
+    if extra_unit_blks:
+        for var_id, var_pairs in extra_unit_blks.items():
+            _emit_blk(var_id, var_pairs)
 
 
 def _cli():
     ap = argparse.ArgumentParser(description="Inspect built-in War Thunder livery styles and PBR presets.")
-    ap.add_argument("--list-styles", action="store_true", help="List all 8 livery styles and 10 PBR presets")
+    ap.add_argument("--list-styles", action="store_true", help="List all 8 livery styles and 12 PBR presets")
+    ap.add_argument("--parse-blk", default=None, help="Parse a War Thunder template .blk file and print detected texture slots")
     ap.add_argument("--json", action="store_true", help="Output as JSON")
     args = ap.parse_args()
+
+    if args.parse_blk:
+        info = parse_template_blk(args.parse_blk)
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+        return
+
     if args.list_styles or args.json:
         payload = {
             "livery_styles": list_livery_styles(),
@@ -670,10 +1030,10 @@ def _cli():
             return
         print(f"=== Livery Styles ({len(LIVERY_STYLES)}) ===")
         for k, v in LIVERY_STYLES.items():
-            print(f"  {k:22s} | {v['label']} | 默认PBR={v['recommended_pbr']} | {v['desc']}")
+            print(f"  {k:22s} | {v['label']} | 陆战PBR={v['recommended_pbr']} | 空战PBR={v.get('recommended_air_pbr', v['recommended_pbr'])}")
         print(f"\n=== PBR Surface Presets ({len(PBR_PRESETS)}) ===")
         for k, v in PBR_PRESETS.items():
-            print(f"  {k:20s} | {v['label']} | base=R{int(v['base'][0])}/B{int(v['base'][1])} | {v['desc']}")
+            print(f"  {k:20s} | [{v['category']}] {v['label']} | base=R{int(v['base'][0])}/B{int(v['base'][1])} | {v['desc']}")
     else:
         ap.print_help()
 

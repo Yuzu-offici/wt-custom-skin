@@ -244,7 +244,11 @@ def main():
 
     zw = (vx1 - vx0 - 44 - 3 * 16) // 4
     zy0, zy1 = vy0 + 498, vy1 - 22
-    zone_titles = ["A · 首上 / 机头", "B · 左右侧甲 / 机身", "C · 炮塔 / 翼面", "D · 车尾 / 轮组"]
+    zone_titles = (
+        ["A · 机背与双主翼", "B · 双垂尾与进气道", "C · 机腹与雷达罩", "D · 挂载与机械保护"]
+        if args.vehicle_type == "air"
+        else ["A · 车体首上", "B · 左右侧甲", "C · 炮塔与武器", "D · 车尾与轮组"]
+    )
     for i in range(4):
         zx0 = vx0 + 22 + i * (zw + 16)
         zx1 = zx0 + zw

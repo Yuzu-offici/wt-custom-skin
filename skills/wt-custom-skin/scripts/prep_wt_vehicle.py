@@ -2,34 +2,69 @@
 Unified War Thunder Vehicle 3D Preprocessor & Diagnostic Engine (prep_wt_vehicle.py).
 
 Single-command pipeline for any War Thunder ground or air vehicle:
-  1. Unpacks LOD 0 glTF + clean raw PNG textures via wt-unpack (outer Python mode)
-  2. Imports into Blender, detects world bbox/axes, groups ALL material slots by texture prefix
-  3. Renders a clean 4-view reference sheet (front-left, left-side, rear, top)
-  4. Runs pixel-exact left/right UV mirror overlap diagnostics (lfull/rfull)
-  5. Automatically clusters and measures wheeled/roadwheel axle centers (Xc_i, Zc) and R_tire
-  6. Pre-bakes 4K/2K Cycles GPU 3D AO and edge-wear (Pointiness) maps
+  1. Unpacks LOD 0 glTF + clean raw PNG textures via wt-unpack (supports progressive prefix fallback for aircraft .grp)
+  2. Auto-detects or parses official UserSkins/template_<unit>/<unit>.blk to capture exact game texture names & stores
+  3. Imports into Blender, detects world bbox/axes, groups ALL material slots by texture prefix
+     - Ground: auto-identifies body / turret / gun + wheel axle clustering
+     - Air: excludes glass/canopy/cockpit/flame/pilot, auto-identifies primary airframe + real _c/_a suffix + pylons
+  4. Renders a vehicle-type-specific 4-view reference sheet (air includes Top Planform + Bottom Belly with belly light)
+  5. Runs pixel-exact UV mirror overlap diagnostics (lfull/rfull + air top/bottom & tail overlap)
+  6. Pre-bakes 4K/2K Cycles GPU 3D AO, edge-wear, and for aircraft: 6-zone masks (top/bottom/tail L+R/side L+R)
+     + mechanical interior/nozzle protection mask (air_mech_protect.png)
   7. Emits vehicle_profile.json for downstream paint/bake/render scripts
 
-Outer usage (standard Python):
-  python prep_wt_vehicle.py --unit it_freccia --model freccia --work-dir <DIR> [--vehicle-type ground|air] [--skip-ao]
-
-Inner usage (inside Blender headless / dsh-blender):
-  blender -b --python prep_wt_vehicle.py -- --blender-inner --gltf <GLTF> --out-dir <BAKE_DIR> --profile <PROFILE_JSON>
+Outer usage:
+  python prep_wt_vehicle.py --unit f_2a --model f_2a --vehicle-type air [--template-dir <DIR>] [--skip-ao]
+  python prep_wt_vehicle.py --unit it_freccia --model freccia --vehicle-type ground
 """
 
 import argparse
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 
+def _find_grp_archive(game_dir, unit_id, vehicle_type):
+    content_dir = os.path.join(game_dir, "content")
+    folders = ["tanks"] if vehicle_type == "ground" else ["aircrafts", "heliaircrafts"]
+    # Build progressive fallback tokens: e.g. saab_jas39c_thailand -> saab_jas39c -> saab_jas39
+    parts = unit_id.split("_")
+    stems = [unit_id]
+    for k in range(len(parts) - 1, 0, -1):
+        cand = "_".join(parts[:k])
+        if len(cand) >= 3 and cand not in stems:
+            stems.append(cand)
+
+    for folder in folders:
+        for stem in stems:
+            hits = glob.glob(os.path.join(content_dir, "**", folder, f"{stem}.grp"), recursive=True)
+            if hits:
+                return hits[0]
+        for stem in stems:
+            hits = glob.glob(os.path.join(content_dir, "**", folder, f"*{stem}*.grp"), recursive=True)
+            # Exclude logic/xray auxiliary archives
+            hits = [h for h in hits if not any(ex in os.path.basename(h).lower() for ex in ("_logic", "_xray"))]
+            if hits:
+                return sorted(hits, key=lambda p: len(os.path.basename(p)))[0]
+
+    # Global fallback
+    for stem in stems:
+        hits = glob.glob(os.path.join(content_dir, "**", f"*{stem}*.grp"), recursive=True)
+        hits = [h for h in hits if not any(ex in os.path.basename(h).lower() for ex in ("_logic", "_xray"))]
+        if hits:
+            return sorted(hits, key=lambda p: len(os.path.basename(p)))[0]
+    return None
+
+
 def _run_outer(args):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from wt_env import resolve_env
+    from wt_skin_toolkit import parse_template_blk
 
     env = resolve_env(
         game_dir=args.game_dir,
@@ -56,17 +91,30 @@ def _run_outer(args):
     raw_dir.mkdir(parents=True, exist_ok=True)
     bake_dir.mkdir(parents=True, exist_ok=True)
 
+    # Auto-detect official template_<unit_id> directory if present in UserSkins
+    template_info = None
+    tpl_dir = args.template_dir
+    if not tpl_dir and env.get("userskins_dir"):
+        auto_tpl = Path(env["userskins_dir"]) / f"template_{unit_id}"
+        if auto_tpl.is_dir():
+            tpl_dir = str(auto_tpl)
+    if tpl_dir and os.path.isdir(tpl_dir):
+        blk_cand = Path(tpl_dir) / f"{unit_id}.blk"
+        if not blk_cand.is_file():
+            blks = sorted(Path(tpl_dir).glob("*.blk"))
+            blk_cand = blks[0] if blks else None
+        if blk_cand and blk_cand.is_file():
+            template_info = parse_template_blk(str(blk_cand))
+            print(f"PARSED OFFICIAL TEMPLATE BLK: {blk_cand.name} "
+                  f"(prefix={template_info['airframe_from_prefix']}, suffix=_{template_info['albedo_suffix']}, stores={len(template_info['store_prefixes'])})")
+
     gltf_path = model_dir / f"{model_name}.gltf"
     if not args.skip_unpack:
         if not wt_unpack or not os.path.isfile(wt_unpack):
             raise SystemExit("ERROR: wt-unpack binary not found. Pass --wt-unpack-exe or --skip-unpack.")
-        sub_folder = "tanks" if args.vehicle_type == "ground" else "aircrafts"
-        grp_candidates = glob.glob(os.path.join(game_dir, "content", "**", sub_folder, f"{unit_id}.grp"), recursive=True)
-        if not grp_candidates:
-            grp_candidates = glob.glob(os.path.join(game_dir, "content", "**", f"*{unit_id}*.grp"), recursive=True)
-        if not grp_candidates:
+        grp_path = _find_grp_archive(game_dir, unit_id, args.vehicle_type)
+        if not grp_path:
             raise SystemExit(f"ERROR: No .grp archive matching '{unit_id}' found under {game_dir}\\content")
-        grp_path = grp_candidates[0]
         print(f"UNPACKING: {grp_path} -> model='{model_name}'")
         cmd = [wt_unpack, "model", "--game", game_dir, "--lod", str(args.lod), "-o", str(model_dir), grp_path, model_name]
         res = subprocess.run(cmd, check=False)
@@ -84,6 +132,10 @@ def _run_outer(args):
         gltf_path = gltfs[0]
 
     profile_json = model_dir / "vehicle_profile.json"
+    tpl_json = model_dir / "_template_blk_parsed.json"
+    if template_info is not None:
+        tpl_json.write_text(json.dumps(template_info, ensure_ascii=False, indent=2), encoding="utf-8")
+
     b_cmd = [
         blender_exe, "-b", "--python", str(Path(__file__).resolve()), "--",
         "--blender-inner",
@@ -94,6 +146,8 @@ def _run_outer(args):
         "--profile", str(profile_json),
         "--ao-samples", str(args.ao_samples),
     ]
+    if template_info is not None:
+        b_cmd.extend(["--template-json", str(tpl_json)])
     if args.skip_ao:
         b_cmd.append("--skip-ao")
 
@@ -115,6 +169,11 @@ def _run_blender_inner(args):
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     base_blend = str(Path(gltf_path).with_name(f"{Path(gltf_path).stem}_base.blend"))
+    is_air = (args.vehicle_type == "air")
+
+    template_info = None
+    if args.template_json and os.path.isfile(args.template_json):
+        template_info = json.loads(Path(args.template_json).read_text(encoding="utf-8"))
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=gltf_path)
@@ -154,7 +213,6 @@ def _run_blender_inner(args):
     sz = mx - mn
     center = (mn + mx) * 0.5
 
-    # Camera & World setup
     cam_data = bpy.data.cameras.new("Camera")
     cam_data.lens = 46
     cam_obj = bpy.data.objects.new("Camera", cam_data)
@@ -171,8 +229,9 @@ def _run_blender_inner(args):
 
     bpy.ops.wm.save_as_mainfile(filepath=base_blend)
 
-    # 1. Material slot grouping & per-slot bounding boxes
+    # 1. Material slot grouping & real albedo suffix detection (_c vs _a)
     slot_groups = {}
+    slot_suffixes = {}
     slot_details = []
     mat_stats = {}
     for p in main_obj.data.polygons:
@@ -192,16 +251,22 @@ def _run_blender_inner(args):
     for mi, s in sorted(mat_stats.items()):
         m = main_obj.material_slots[mi].material if mi < len(main_obj.material_slots) else None
         texs = [n.image.name for n in m.node_tree.nodes if n.type == 'TEX_IMAGE' and n.image] if (m and m.use_nodes) else []
-        prefix = texs[0].split("__")[0] if texs else "untextured"
-        if prefix.endswith("_c"):
-            base_key = prefix[:-2]
+        raw_pref = texs[0].split("__")[0] if texs else "untextured"
+        raw_pref = re.sub(r'\.png$', '', raw_pref, flags=re.IGNORECASE)
+        suf = "c"
+        if raw_pref.lower().endswith("_c"):
+            base_key, suf = raw_pref[:-2], "c"
+        elif raw_pref.lower().endswith("_a"):
+            base_key, suf = raw_pref[:-2], "a"
         else:
-            base_key = prefix
+            base_key = raw_pref
         slot_groups.setdefault(base_key, []).append(mi)
+        slot_suffixes[base_key] = suf
         slot_details.append({
             "slot": mi,
             "material": m.name if m else None,
             "prefix": base_key,
+            "albedo_suffix": suf,
             "faces": s[0],
             "bbox": {
                 "x": [round(s[1], 3), round(s[2], 3)],
@@ -211,12 +276,18 @@ def _run_blender_inner(args):
             "textures": texs[:3],
         })
 
-    # Identify primary body/turret/gun slot groups automatically
-    def _find_group(keywords, fallback_idx=None):
+    # Vehicle-type-aware primary group selection
+    air_exclude_kw = (
+        "glass", "canopy", "cockpit", "pilot", "flame", "afterburner", "exhaust_fire",
+        "hud", "mfd", "optic", "net_", "decal", "inside", "interior", "untextured", "dmg"
+    )
+    ground_exclude_kw = ("net_", "glass", "optic", "rifled", "mg_34", "mg_42", "browning", "untextured")
+
+    def _find_ground_group(keywords, fallback_idx=None):
         best_k, best_faces = None, -1
         for k, slots in slot_groups.items():
             kl = k.lower()
-            if any(w in kl for w in keywords) and not any(ex in kl for ex in ("net_", "glass", "optic", "rifled", "mg_34", "mg_42", "browning")):
+            if any(w in kl for w in keywords) and not any(ex in kl for ex in ground_exclude_kw):
                 fsum = sum(mat_stats[si][0] for si in slots if si in mat_stats)
                 if fsum > best_faces:
                     best_k, best_faces = k, fsum
@@ -226,28 +297,70 @@ def _run_blender_inner(args):
             return f"slot_{fallback_idx}", [fallback_idx]
         return None, []
 
-    body_key, body_slots = _find_group(["body", "hull", "fuselage"], fallback_idx=0)
-    turret_key, turret_slots = _find_group(["turret"])
-    gun_key, gun_slots = _find_group(["gun", "cannon"])
+    secondary_air_groups = {}
+    if is_air:
+        # On modern & WWII aircraft, the main airframe prefix is usually the model name (e.g. f_35a, f2a, jas39c),
+        # NOT 'body'/'fuselage'. Pick the largest non-glass/non-cockpit/non-store texture group.
+        store_kw = ("pylon", "drop_tank", "missile", "pod", "launcher", "bomb", "rocket")
+        best_k, best_faces = None, -1
+        for k, slots in slot_groups.items():
+            kl = k.lower()
+            if any(ex in kl for ex in air_exclude_kw):
+                continue
+            fsum = sum(mat_stats[si][0] for si in slots if si in mat_stats)
+            if any(sk in kl for sk in store_kw):
+                secondary_air_groups[k] = {"slots": slots, "faces": fsum, "albedo_suffix": slot_suffixes.get(k, "c")}
+                continue
+            if fsum > best_faces:
+                best_k, best_faces = k, fsum
+        if best_k is None:
+            best_k = max(slot_groups.keys(), key=lambda k: sum(mat_stats[si][0] for si in slot_groups[k] if si in mat_stats))
+        body_key, body_slots = best_k, slot_groups[best_k]
+        turret_key, turret_slots = None, []
+        gun_key, gun_slots = None, []
+    else:
+        body_key, body_slots = _find_ground_group(["body", "hull", "fuselage"], fallback_idx=0)
+        turret_key, turret_slots = _find_ground_group(["turret"])
+        gun_key, gun_slots = _find_ground_group(["gun", "cannon"])
 
-    # 2. Automatic 4-view reference render
+    body_suffix = (template_info["albedo_suffix"] if template_info else slot_suffixes.get(body_key, "c"))
+
+    # 2. Vehicle-type-specific 4-view reference render
     scene.cycles.samples = 16
     scene.cycles.use_denoising = True
     scene.render.resolution_x = 960
     scene.render.resolution_y = 540
     scene.view_settings.view_transform = 'AgX'
 
-    dist = max(sz.x, sz.y, sz.z) * 1.15
+    dist = max(sz.x, sz.y, sz.z) * (1.22 if is_air else 1.15)
     def aim(pos, tgt):
         cam_obj.location = Vector(pos)
         cam_obj.rotation_euler = (Vector(tgt) - Vector(pos)).to_track_quat('-Z', 'Y').to_euler()
 
-    ref_views = [
-        ("ref_01_front_left.png", center + Vector((dist * 0.68,  dist * 0.56, dist * 0.22))),
-        ("ref_02_left_side.png",  center + Vector((0.0,          dist * 0.92, dist * 0.04))),
-        ("ref_03_rear.png",       center + Vector((-dist * 0.72, dist * 0.12, dist * 0.22))),
-        ("ref_04_top.png",        center + Vector((0.0,         -0.01,        dist * 1.15))),
-    ]
+    if is_air:
+        # Add belly fill light so bottom-view inspection is crisp and readable
+        ld = bpy.data.lights.new("PrepBellyFill", type='AREA')
+        ld.energy = 1800
+        ld.size = max(sz.x, sz.y) * 0.9
+        lo = bpy.data.objects.new("PrepBellyFill", ld)
+        bpy.context.collection.objects.link(lo)
+        lo.location = center + Vector((0.0, 0.0, -dist * 0.85))
+        lo.rotation_euler = (center - lo.location).to_track_quat('-Z', 'Y').to_euler()
+
+        ref_views = [
+            ("ref_01_front_left.png",   center + Vector((dist * 0.68,  dist * 0.56, dist * 0.24))),
+            ("ref_02_left_profile.png", center + Vector((0.0,          dist * 0.96, dist * 0.04))),
+            ("ref_03_top_planform.png", center + Vector((0.0,         -0.01,        dist * 1.18))),
+            ("ref_04_bottom_belly.png", center + Vector((0.0,         -0.01,       -dist * 1.18))),
+        ]
+    else:
+        ref_views = [
+            ("ref_01_front_left.png", center + Vector((dist * 0.68,  dist * 0.56, dist * 0.22))),
+            ("ref_02_left_side.png",  center + Vector((0.0,          dist * 0.92, dist * 0.04))),
+            ("ref_03_rear.png",       center + Vector((-dist * 0.72, dist * 0.12, dist * 0.22))),
+            ("ref_04_top.png",        center + Vector((0.0,         -0.01,        dist * 1.15))),
+        ]
+
     grid = Image.new('RGB', (960 * 2, 540 * 2), (20, 24, 32))
     for idx, (fn, pos) in enumerate(ref_views):
         aim(pos, center)
@@ -257,9 +370,9 @@ def _run_blender_inner(args):
         grid.paste(Image.open(p).convert('RGB'), ((idx % 2) * 960, (idx // 2) * 540))
     grid.save(str(out_dir / "raw_4view.png"))
 
-    # 3. Auto-detect wheel axle centers (ground vehicles)
+    # 3. Auto-detect wheel axle centers (ground vehicles only)
     wheel_info = []
-    if args.vehicle_type == "ground" and body_slots:
+    if not is_air and body_slots:
         bm = bmesh.new()
         bm.from_mesh(main_obj.data)
         body_set = set(body_slots)
@@ -275,7 +388,6 @@ def _run_blender_inner(args):
 
         if len(low_pts) > 200:
             arr = np.array(low_pts, dtype=np.float32)
-            # Cluster along X by detecting density gaps > 0.22m
             xs_sorted = np.sort(arr[:, 0])
             gaps = np.where(np.diff(xs_sorted) > 0.22)[0]
             bounds = [xs_sorted[0] - 0.05] + [(xs_sorted[g] + xs_sorted[g + 1]) * 0.5 for g in gaps] + [xs_sorted[-1] + 0.05]
@@ -296,7 +408,7 @@ def _run_blender_inner(args):
                         "z_top": round(zc + r_est, 4),
                     })
 
-    # 4. Bake helper for UV overlap & 4K AO/Edge
+    # 4. Bake helper for UV overlap, 4K AO/Edge, and Aircraft 6-Zone Masks
     main_obj.hide_render = True
     scene.view_settings.view_transform = 'Standard'
     scene.render.bake.use_pass_direct = False
@@ -372,7 +484,7 @@ def _run_blender_inner(args):
     def ao_b(nt):
         ao = nt.nodes.new('ShaderNodeAmbientOcclusion')
         ao.samples = 16
-        ao.inputs['Distance'].default_value = 0.55
+        ao.inputs['Distance'].default_value = 0.85 if is_air else 0.55
         return ao.outputs['Color']
 
     def edge_b(nt):
@@ -385,7 +497,20 @@ def _run_blender_inner(args):
         nt.links.new(geo.outputs['Pointiness'], ramp.inputs['Fac'])
         return ramp.outputs['Color']
 
+    def _measure_overlap(pa, pb):
+        a = np.array(Image.open(pa).convert('L')) > 127
+        b = np.array(Image.open(pb).convert('L')) > 127
+        ov = int((a & b).sum())
+        return {
+            "a_px": int(a.sum()),
+            "b_px": int(b.sum()),
+            "overlap_px": ov,
+            "overlap_pct": round(100.0 * ov / max(1, min(int(a.sum()), int(b.sum()))), 2),
+        }
+
     uv_overlap = {}
+    air_zone_masks = {}
+
     if body_slots:
         bset = set(body_slots)
         p_l = out_dir / "body_lfull.png"
@@ -393,19 +518,55 @@ def _run_blender_inner(args):
         ok_l = bake_emit(create_submesh("b_lf", bset, lambda c, n: c.y > 0.25), white_b, 2048, 2048, p_l, margin=4, is_gray=True)
         ok_r = bake_emit(create_submesh("b_rf", bset, lambda c, n: c.y < -0.25), white_b, 2048, 2048, p_r, margin=4, is_gray=True)
         if ok_l and ok_r:
-            a = np.array(Image.open(p_l).convert('L')) > 127
-            b = np.array(Image.open(p_r).convert('L')) > 127
-            ov = int((a & b).sum())
-            uv_overlap["body_full"] = {
-                "left_px": int(a.sum()),
-                "right_px": int(b.sum()),
-                "overlap_px": ov,
-                "overlap_pct": round(100.0 * ov / max(1, min(int(a.sum()), int(b.sum()))), 2),
+            uv_overlap["left_vs_right"] = _measure_overlap(p_l, p_r)
+
+        if is_air:
+            # Aircraft 6-zone geometric masks (Top Planform, Bottom Belly, Vertical Tail L/R, Fuselage Side L/R)
+            tail_x_cut = mn.x + sz.x * 0.34
+            tail_z_cut = center.z + sz.z * 0.08
+            air_preds = {
+                "air_top":    lambda c, n: n.z > 0.35,
+                "air_bottom": lambda c, n: n.z < -0.35,
+                "air_tail_l": lambda c, n: (c.x < tail_x_cut) and (c.z > tail_z_cut) and (n.y > 0.45),
+                "air_tail_r": lambda c, n: (c.x < tail_x_cut) and (c.z > tail_z_cut) and (n.y < -0.45),
+                "air_side_l": lambda c, n: (c.x >= tail_x_cut) and (n.y > 0.50) and (abs(n.z) < 0.65),
+                "air_side_r": lambda c, n: (c.x >= tail_x_cut) and (n.y < -0.50) and (abs(n.z) < 0.65),
             }
+            for zname, pred in air_preds.items():
+                zp = out_dir / f"{zname}_msk.png"
+                if bake_emit(create_submesh(f"m_{zname}", bset, pred), white_b, 2048, 2048, zp, margin=4, is_gray=True):
+                    air_zone_masks[zname] = str(zp)
+
+            if "air_top" in air_zone_masks and "air_bottom" in air_zone_masks:
+                uv_overlap["top_vs_bottom"] = _measure_overlap(air_zone_masks["air_top"], air_zone_masks["air_bottom"])
+            if "air_tail_l" in air_zone_masks and "air_tail_r" in air_zone_masks:
+                uv_overlap["tail_left_vs_right"] = _measure_overlap(air_zone_masks["air_tail_l"], air_zone_masks["air_tail_r"])
+
+            # Rear engine nozzle geometric mask (back 12% near fuselage centerline)
+            nozzle_x = mn.x + sz.x * 0.11
+            nozzle_y = max(1.1, sz.y * 0.16)
+            p_noz = out_dir / "air_nozzle_msk.png"
+            if bake_emit(create_submesh("m_noz", bset, lambda c, n: (c.x < nozzle_x) and (abs(c.y) < nozzle_y) and (c.z < center.z + sz.z * 0.22)),
+                         white_b, 2048, 2048, p_noz, margin=4, is_gray=True):
+                air_zone_masks["air_nozzle"] = str(p_noz)
 
         if not args.skip_ao:
-            bake_emit(create_submesh("b_ao", bset), ao_b, 4096, 4096, out_dir / "body_3d_ao.png", samples=args.ao_samples, margin=12, is_gray=True)
+            ao_path = out_dir / "body_3d_ao.png"
+            bake_emit(create_submesh("b_ao", bset), ao_b, 4096, 4096, ao_path, samples=args.ao_samples, margin=12, is_gray=True)
             bake_emit(create_submesh("b_ed", bset), edge_b, 4096, 4096, out_dir / "body_edge.png", samples=1, margin=8, is_gray=True)
+
+            if is_air and ao_path.is_file():
+                # Build mechanical interior/bay + nozzle protection mask from deep occluded 3D AO (<0.26) + nozzle zone
+                ao_arr = np.array(Image.open(ao_path).convert('L'), dtype=np.float32) / 255.0
+                deep_bay = np.clip((0.28 - ao_arr) / 0.16, 0.0, 1.0)
+                if "air_nozzle" in air_zone_masks:
+                    noz_arr = np.array(Image.open(air_zone_masks["air_nozzle"]).convert('L').resize((4096, 4096), Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
+                    mech = np.clip(np.maximum(deep_bay, noz_arr), 0.0, 1.0)
+                else:
+                    mech = deep_bay
+                p_mech = out_dir / "air_mech_protect.png"
+                Image.fromarray(np.clip(mech * 255.0, 0, 255).astype(np.uint8), 'L').save(str(p_mech))
+                air_zone_masks["air_mech_protect"] = str(p_mech)
 
     if turret_slots and not args.skip_ao:
         tset = set(turret_slots)
@@ -434,17 +595,20 @@ def _run_blender_inner(args):
             "center": [round(center.x, 4), round(center.y, 4), round(center.z, 4)],
         },
         "primary_groups": {
-            "body": {"prefix": body_key, "slots": body_slots},
+            "body": {"prefix": body_key, "albedo_suffix": body_suffix, "slots": body_slots},
             "turret": {"prefix": turret_key, "slots": turret_slots},
             "gun": {"prefix": gun_key, "slots": gun_slots},
         },
+        "secondary_air_groups": secondary_air_groups,
+        "air_zone_masks": air_zone_masks,
+        "template_blk_info": template_info,
         "slot_groups": slot_groups,
         "slots": slot_details,
         "uv_overlap": uv_overlap,
         "detected_wheels": wheel_info,
     }
     Path(args.profile).write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"PROFILE_SAVED: {args.profile} (wheels={len(wheel_info)}, gpu={gpu_backend})")
+    print(f"PROFILE_SAVED: {args.profile} (type={args.vehicle_type}, main={body_key}_{body_suffix}, wheels={len(wheel_info)}, gpu={gpu_backend})")
 
 
 def main():
@@ -456,9 +620,11 @@ def main():
 
     ap = argparse.ArgumentParser(description="Unified War Thunder vehicle 3D diagnostic & pre-bake engine.")
     ap.add_argument("--blender-inner", action="store_true", help="Internal flag when running inside Blender")
-    ap.add_argument("--unit", default="vehicle", help="War Thunder unit ID (e.g., it_freccia, ussr_t_80ud)")
+    ap.add_argument("--unit", default="vehicle", help="War Thunder unit ID (e.g., it_freccia, ussr_t_80ud, f_2a)")
     ap.add_argument("--model", default=None, help="DynModel name inside .grp (defaults to --unit)")
     ap.add_argument("--vehicle-type", choices=["ground", "air"], default="ground")
+    ap.add_argument("--template-dir", default=None, help="Optional UserSkins/template_<unit> dir to auto-parse official .blk")
+    ap.add_argument("--template-json", default=None, help="Internal parsed template JSON path")
     ap.add_argument("--lod", type=int, default=0)
     ap.add_argument("--game-dir", default=None)
     ap.add_argument("--work-dir", default=None)
