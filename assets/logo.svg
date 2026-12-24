@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#162134"/>
+      <stop offset="100%" stop-color="#284B7A"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#84E2F6"/>
+      <stop offset="100%" stop-color="#38839E"/>
+    </linearGradient>
+  </defs>
+  <!-- ~10% outer margin baked in for unpadded icon frames -->
+  <rect x="26" y="26" width="204" height="204" rx="36" fill="url(#bgGrad)" stroke="#84E2F6" stroke-width="4"/>
+  <!-- 3D Cube / Armor Prism -->
+  <polygon points="128,58 190,92 128,126 66,92" fill="#EDF3F8"/>
+  <polygon points="66,92 128,126 128,194 66,160" fill="url(#accentGrad)"/>
+  <polygon points="190,92 128,126 128,194 190,160" fill="#1E3A5F"/>
+  <!-- Precision Meteor Slash & Astrolabe Spark -->
+  <line x1="58" y1="168" x2="198" y2="86" stroke="#E6CE9E" stroke-width="6" stroke-linecap="round"/>
+  <polygon points="172,72 176,82 186,86 176,90 172,100 168,90 158,86 168,82" fill="#EDF3F8"/>
+  <!-- Crisp wireframe accents -->
+  <polyline points="66,92 128,126 190,92" fill="none" stroke="#162134" stroke-width="2.5"/>
+  <line x1="128" y1="126" x2="128" y2="194" stroke="#EDF3F8" stroke-opacity="0.55" stroke-width="2.5"/>
+</svg>

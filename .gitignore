@@ -1,0 +1,18 @@
+# Local user configuration & runtime outputs
+config.json
+wt_skin_workspace/
+*.blend
+*.blend1
+*.dds
+*.tga
+*.bin
+*.gltf
+*.grp
+*.vromfs.bin
+
+# Python & OS caches
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,9 @@
+{
+  "game_dir": "",
+  "work_dir": "",
+  "blender_exe": "",
+  "wt_unpack_exe": "",
+  "default_livery_style": "itasha_clean",
+  "default_pbr_preset": "gloss_porcelain",
+  "default_vehicle_type": "ground"
+}

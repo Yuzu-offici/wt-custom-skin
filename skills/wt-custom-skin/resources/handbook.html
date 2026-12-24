@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>wt-custom-skin · 战争雷霆 3D 涂装插件可视化手册</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    body.standalone-dark {
+      --background: #0d1117;
+      --content: #131924;
+      --card: #161d2b;
+      --border: #2a3447;
+      --card-border: #2a3447;
+      --foreground: #e6edf3;
+      --muted-foreground: #93a3b8;
+      --code-foreground: #7ee787;
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --success: #3fb950;
+      --warning: #d29922;
+      --error: #f85149;
+      --chart-1: #58a6ff;
+      --chart-2: #3fb950;
+      --chart-3: #d29922;
+      --chart-4: #a371f7;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+    }
+    body.standalone-light {
+      --background: #f5f7fb;
+      --content: #edf1f7;
+      --card: #ffffff;
+      --border: #d5dde8;
+      --card-border: #d5dde8;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --code-foreground: #0f766e;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --success: #15803d;
+      --warning: #b45309;
+      --error: #dc2626;
+      --chart-1: #2563eb;
+      --chart-2: #16a34a;
+      --chart-3: #ca8a04;
+      --chart-4: #7c3aed;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+    }
+    body { background: var(--background); color: var(--foreground); margin: 0; padding: 0; }
+    .fallback-wrap { max-width: 1140px; margin: 0 auto; padding: 20px; }
+    .hidden { display: none !important; }
+    pre { white-space: pre-wrap; word-break: break-all; }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div class="fallback-wrap max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6 min-w-0">
+
+    <!-- 顶部标题栏 -->
+    <header class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 sm:p-6 space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div class="space-y-1.5 min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">ANTIGRAVITY PLUGIN</span>
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--muted-foreground)]">wt-custom-skin v1.2</span>
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] text-[var(--success)]">Image-Driven + 8×10</span>
+            <button id="theme-toggle" class="hidden px-2.5 py-0.5 rounded-full text-xs font-mono border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] cursor-pointer">切换明/暗主题</button>
+          </div>
+          <h1 class="text-xl sm:text-2xl font-bold tracking-tight">战争雷霆 3D 高精度载具涂装插件可视化手册</h1>
+          <p class="text-sm text-[var(--muted-foreground)]">
+            零硬编码自动探测 → 8 套涂装流派 × 10 套 PBR 漆面自由混搭 → 单命令拆包与 3D 诊断 → Cycles GPU 逐像素 4K 烘焙 → 经典 DX9 <code class="font-mono text-[var(--code-foreground)]">A8R8G8B8</code> 部署 → 自适应六视角质检。
+          </p>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full lg:w-auto shrink-0">
+          <div class="bg-[var(--content)] border border-[var(--border)] rounded-lg px-3 py-2">
+            <div class="text-xs text-[var(--muted-foreground)]">支持载具类型</div>
+            <div class="text-sm font-mono font-semibold">陆战 + 空战</div>
+          </div>
+          <div class="bg-[var(--content)] border border-[var(--border)] rounded-lg px-3 py-2">
+            <div class="text-xs text-[var(--muted-foreground)]">风格自由组合</div>
+            <div class="text-sm font-mono font-semibold">8 流派 × 10 材质</div>
+          </div>
+          <div class="bg-[var(--content)] border border-[var(--border)] rounded-lg px-3 py-2">
+            <div class="text-xs text-[var(--muted-foreground)]">DDS 兼容规范</div>
+            <div class="text-sm font-mono font-semibold">DX9 A8R8G8B8</div>
+          </div>
+          <div class="bg-[var(--content)] border border-[var(--border)] rounded-lg px-3 py-2">
+            <div class="text-xs text-[var(--muted-foreground)]">游戏热重载</div>
+            <div class="text-sm font-mono font-semibold">Alt + F9</div>
+          </div>
+        </div>
+      </div>
+
+      <nav class="flex items-center gap-2 overflow-x-auto whitespace-nowrap pt-2 border-t border-[var(--border)]" role="tablist">
+        <button data-tab="pbr" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer bg-[var(--primary)] text-[var(--primary-foreground)]">01 风格混搭与 PBR 模拟器</button>
+        <button data-tab="pipeline" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]">02 七步自动化流程</button>
+        <button data-tab="pitfalls" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]">03 三大 3D 精度防坑图解</button>
+        <button data-tab="toolkit" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]">04 插件架构与脚本速查</button>
+      </nav>
+    </header>
+
+    <!-- ==================== TAB 1: 8x10 风格混搭器与 PBR 模拟器 ==================== -->
+    <section id="panel-pbr" class="tab-panel space-y-5">
+
+      <!-- 0. 以图定调（纯前端本地拖图分析） -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base sm:text-lg font-semibold">以图定调：上传参考图自动设计整车风格与配色（纯本地运行）</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">拖入或选择玩家提供的任意图片，自动分析明度/饱和度/冷暖 DNA、智能避开肤色分配 5 大装甲角色色板，并自动推荐最匹配的流派与 PBR 材质。</p>
+          </div>
+          <label class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer shrink-0">
+            选择参考图
+            <input id="ref-file-input" type="file" accept="image/*" class="hidden" />
+          </label>
+        </div>
+        <div id="ref-dropzone" class="border border-dashed border-[var(--border)] rounded-xl p-4 bg-[var(--content)] grid grid-cols-1 lg:grid-cols-12 gap-4 items-center transition">
+          <div class="lg:col-span-3 flex flex-col items-center justify-center min-h-[120px] rounded-lg bg-[var(--card)] border border-[var(--border)] p-2 overflow-hidden">
+            <img id="ref-preview-img" class="hidden max-h-[140px] w-auto rounded object-contain" alt="参考图预览" />
+            <div id="ref-placeholder" class="text-xs text-[var(--muted-foreground)] text-center px-2 leading-relaxed">将图片拖拽到此处<br/>或点击右上角“选择参考图”</div>
+          </div>
+          <div class="lg:col-span-9 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span id="ref-dna-summary" class="font-medium text-[var(--muted-foreground)]">尚未载入图片：可在下方直接点选 8×10 风格，或导入图片由算法自动反推整车配色与推荐方案。</span>
+              <span id="ref-rec-badge" class="hidden font-mono px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[var(--success)]"></span>
+            </div>
+            <div id="ref-role-swatches" class="grid grid-cols-2 sm:grid-cols-5 gap-2"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 8 套涂装构图流派选择 -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base sm:text-lg font-semibold">第一步：选择涂装构图流派（8 套内置流派）</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">点选任意流派会自动联动推荐 PBR 材质；随后仍可在下方 10 套材质中自由跨风格混搭（共 80 种组合）。</p>
+          </div>
+          <span id="combo-badge" class="text-xs font-mono px-2.5 py-1 rounded-md bg-[var(--content)] border border-[var(--border)] text-[var(--primary)]">itasha_clean × gloss_porcelain</span>
+        </div>
+
+        <div id="style-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5"></div>
+
+        <div id="style-detail" class="bg-[var(--content)] border border-[var(--border)] rounded-xl p-4 space-y-3"></div>
+      </div>
+
+      <!-- 10 套 PBR 漆面材质模拟器 -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div class="lg:col-span-7 bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
+          <div class="space-y-1">
+            <h2 class="text-base sm:text-lg font-semibold">第二步：选择或微调 PBR 漆面质感（10 套预设 + 2 功能分区）</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">点击任意预设实时查看双光源高光反射与 <code class="font-mono">_n.dds</code> BGRA 通道字节值，支持任意拖动滑块自定义。</p>
+          </div>
+          <div id="pbr-presets" class="grid grid-cols-2 sm:grid-cols-3 gap-2"></div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[var(--border)]">
+            <label class="space-y-1.5 text-xs">
+              <div class="flex justify-between">
+                <span class="text-[var(--muted-foreground)]">Smoothness（_n R 通道）</span>
+                <span id="val-r" class="font-mono font-semibold">222</span>
+              </div>
+              <input id="slider-r" type="range" min="20" max="245" value="222" class="w-full accent-[var(--primary)] cursor-pointer" />
+            </label>
+            <label class="space-y-1.5 text-xs">
+              <div class="flex justify-between">
+                <span class="text-[var(--muted-foreground)]">Metallic（_n B 通道）</span>
+                <span id="val-b" class="font-mono font-semibold">56</span>
+              </div>
+              <input id="slider-b" type="range" min="0" max="245" value="56" class="w-full accent-[var(--primary)] cursor-pointer" />
+            </label>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--border)] text-xs">
+            <span class="text-[var(--muted-foreground)] mr-1">底色试色：</span>
+            <button data-col="#EDF3F8" class="col-swatch px-2 py-1 rounded border border-[var(--border)] bg-[var(--content)] cursor-pointer">冰瓷白</button>
+            <button data-col="#2B56C8" class="col-swatch px-2 py-1 rounded border border-[var(--border)] bg-[var(--content)] cursor-pointer">亮缎宝蓝</button>
+            <button data-col="#D9386A" class="col-swatch px-2 py-1 rounded border border-[var(--border)] bg-[var(--content)] cursor-pointer">樱红糖果</button>
+            <button data-col="#F5D9E6" class="col-swatch px-2 py-1 rounded border border-[var(--border)] bg-[var(--content)] cursor-pointer">马卡龙粉</button>
+            <button data-col="#4E5D72" class="col-swatch px-2 py-1 rounded border border-[var(--border)] bg-[var(--content)] cursor-pointer">钛钢冷灰</button>
+            <button data-col="#C8D0D8" class="col-swatch px-2 py-1 rounded border border-[var(--border)] bg-[var(--content)] cursor-pointer">原铝银翼</button>
+            <button data-col="#1B2028" class="col-swatch px-2 py-1 rounded border border-[var(--border)] bg-[var(--content)] cursor-pointer">曜石碳黑</button>
+            <button data-col="#4A5448" class="col-swatch px-2 py-1 rounded border border-[var(--border)] bg-[var(--content)] cursor-pointer">军用哑绿</button>
+            <button data-col="#A89372" class="col-swatch px-2 py-1 rounded border border-[var(--border)] bg-[var(--content)] cursor-pointer">沙漠沙黄</button>
+            <button data-col="#E6CE9E" class="col-swatch px-2 py-1 rounded border border-[var(--border)] bg-[var(--content)] cursor-pointer">香槟金</button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
+            <div class="p-2.5 rounded-lg bg-[var(--content)] border border-[var(--border)]">
+              <div class="text-xs text-[var(--muted-foreground)]">bgra[0] · B</div>
+              <div id="byte-b" class="text-sm font-mono font-semibold text-[var(--chart-1)]">Metallic = 56</div>
+            </div>
+            <div class="p-2.5 rounded-lg bg-[var(--content)] border border-[var(--border)]">
+              <div class="text-xs text-[var(--muted-foreground)]">bgra[1] · G</div>
+              <div class="text-sm font-mono font-semibold text-[var(--chart-2)]">NormalY</div>
+            </div>
+            <div class="p-2.5 rounded-lg bg-[var(--content)] border border-[var(--border)]">
+              <div class="text-xs text-[var(--muted-foreground)]">bgra[2] · R</div>
+              <div id="byte-r" class="text-sm font-mono font-semibold text-[var(--chart-3)]">Smooth = 222</div>
+            </div>
+            <div class="p-2.5 rounded-lg bg-[var(--content)] border border-[var(--border)]">
+              <div class="text-xs text-[var(--muted-foreground)]">bgra[3] · A</div>
+              <div class="text-sm font-mono font-semibold text-[var(--chart-4)]">NormalX</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="lg:col-span-5 bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 flex flex-col justify-between space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold">双光源材质球预览</h3>
+            <span id="preset-badge" class="text-xs font-mono px-2 py-0.5 rounded bg-[var(--content)] border border-[var(--border)] text-[var(--muted-foreground)]">gloss_porcelain</span>
+          </div>
+          <div class="flex items-center justify-center bg-[var(--content)] border border-[var(--border)] rounded-xl p-3">
+            <canvas id="pbr-canvas" width="320" height="235" class="w-full max-w-[320px] h-auto rounded-lg"></canvas>
+          </div>
+          <p id="pbr-note" class="text-xs text-[var(--muted-foreground)] leading-relaxed m-0"></p>
+
+          <!-- 一键生成可直接发送给 AI 的提示词 -->
+          <div class="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)] space-y-2">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-semibold">一键生成对话指令（当前所选风格）</span>
+              <button id="copy-prompt-btn" class="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] cursor-pointer">复制指令</button>
+            </div>
+            <pre id="generated-prompt" class="text-xs font-mono text-[var(--code-foreground)] m-0 leading-relaxed"></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- 陆战 vs 空战 DDS 规范对比 -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3">
+        <h3 class="text-sm font-semibold">陆战（ground）与空战（air）DX9 导出差异规范</h3>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                <th class="py-2 pr-3">项目</th>
+                <th class="py-2 pr-3">陆战载具（--vehicle-type ground）</th>
+                <th class="py-2">空战载具（--vehicle-type air）</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[var(--border)]">
+              <tr>
+                <td class="py-2 pr-3 font-medium">DDS 容器头</td>
+                <td class="py-2 pr-3 font-mono">128B 经典 DX9 A8R8G8B8（禁 DX10）</td>
+                <td class="py-2 font-mono">128B 经典 DX9 A8R8G8B8（禁 DX10）</td>
+              </tr>
+              <tr>
+                <td class="py-2 pr-3 font-medium">颜色贴图 Alpha</td>
+                <td class="py-2 pr-3 font-mono text-[var(--warning)]">Alpha = 0（覆盖默认迷彩）</td>
+                <td class="py-2 font-mono text-[var(--success)]">Alpha = 255（不透明）</td>
+              </tr>
+              <tr>
+                <td class="py-2 pr-3 font-medium">主贴图槽后缀</td>
+                <td class="py-2 pr-3 font-mono">*_c.dds / *_n.dds</td>
+                <td class="py-2 font-mono">*_a.dds / *_n.dds + 可选 *_a_dmg / *_n_dmg</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: 七步流水线 ==================== -->
+    <section id="panel-pipeline" class="tab-panel hidden space-y-5">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base sm:text-lg font-semibold">标准 7 步 3D 涂装闭环（零硬编码开源版）</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">点击任意流程节点查看输入依赖、输出产物、通用跨机命令及强制质检门禁。</p>
+          </div>
+          <div class="flex items-center gap-2 text-xs">
+            <button id="prev-step" class="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--content)] cursor-pointer">上一步</button>
+            <span id="step-counter" class="font-mono text-[var(--muted-foreground)]">1 / 7</span>
+            <button id="next-step" class="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--content)] cursor-pointer">下一步</button>
+          </div>
+        </div>
+        <div id="step-nodes" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5"></div>
+        <div id="step-detail" class="bg-[var(--content)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-4"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: 三大 3D 精度难题对比 ==================== -->
+    <section id="panel-pitfalls" class="tab-panel hidden space-y-5">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base sm:text-lg font-semibold">三大实战精度难题对比（反例 vs 3D 终极解法）</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">所有防坑策略均已固化在 <code class="font-mono">rules/AGENTS.md</code> 与通用脚本库中。</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button data-pit="jagged" class="pit-btn px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer bg-[var(--primary)] text-[var(--primary-foreground)]">① 顶点色锯齿</button>
+            <button data-pit="uvbleed" class="pit-btn px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]">② 镜像与轮毂串图</button>
+            <button data-pit="wheel" class="pit-btn px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]">③ 胎顶泛白与径向轮毂</button>
+          </div>
+        </div>
+        <div id="pitfall-stage" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: 插件架构与通用脚本库 ==================== -->
+    <section id="panel-toolkit" class="tab-panel hidden space-y-5">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3">
+          <h3 class="text-sm font-semibold">标准 Antigravity Plugin 目录结构</h3>
+          <pre class="p-3.5 rounded-lg bg-[var(--content)] border border-[var(--border)] font-mono text-xs leading-relaxed m-0 overflow-x-auto">wt-custom-skin/
+├── plugin.json                    # 插件元数据与推荐提示词
+├── README.md / LICENSE / install.ps1
+├── config.example.json            # 默认风格与可选本地路径模板
+├── docs/USER_GUIDE.md             # 中文用户指南与 8×10 风格菜单
+├── assets/logo.svg                # 双主题矢量图标
+├── rules/AGENTS.md                # DX9 / Alpha / 逐像素强约束规则
+└── skills/wt-custom-skin/
+    ├── SKILL.md                   # 7 步端到端主手册
+    ├── references/
+    │   ├── wt_dds_pbr_spec.md     # 陆战 DX9 + 10 套 PBR & 8 流派
+    │   ├── aircraft_dds_spec.md   # 空战 Alpha=255 + _dmg 规范
+    │   └── blender_3d_pitfalls.md # Blender GPU 与径向轮胎铁律
+    ├── resources/handbook.html    # 离线/侧边栏双兼容交互手册
+    └── scripts/
+        ├── wt_env.py              # 自动探测 Steam/WT/Blender + --doctor
+        ├── analyze_ref_style.py   # 以图定调：CIELAB 5 角色配色与 Top-3 推理
+        ├── prep_wt_vehicle.py     # 单命令拆包/诊断/轮轴/4K AO
+        ├── wt_skin_toolkit.py     # 8 流派 × 10 PBR + 蓝图读取 + DX9/BLK
+        ├── render_wt_6view.py     # 包围盒自适应 6 视角清漆渲染
+        └── make_concept_board.py  # 支持 --style auto 与多图联合展板</pre>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3">
+          <h3 class="text-sm font-semibold">五大核心通用脚本速查</h3>
+          <div class="space-y-2.5 text-xs">
+            <div class="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)]">
+              <div class="font-mono font-semibold text-[var(--primary)]">wt_env.py --doctor</div>
+              <p class="text-[var(--muted-foreground)] m-0 mt-1">自动探测 Steam 注册表、libraryfolders.vdf、Blender 4.x 与 wt-unpack，支持读取默认风格配置。</p>
+            </div>
+            <div class="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)]">
+              <div class="font-mono font-semibold text-[var(--primary)]">wt_skin_toolkit.py --list-styles</div>
+              <p class="text-[var(--muted-foreground)] m-0 mt-1">查看全部 8 套涂装流派与 10 套 PBR 材质预设，提供 <code class="font-mono">resolve_style_combo</code>、<code class="font-mono">isolate_projection_masks</code> 与 DX9/BLK 写出。</p>
+            </div>
+            <div class="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)]">
+              <div class="font-mono font-semibold text-[var(--primary)]">prep_wt_vehicle.py --unit &lt;id&gt;</div>
+              <p class="text-[var(--muted-foreground)] m-0 mt-1">一条命令完成 LOD 0 拆包、全材质槽分组、4 视角基准图、UV 镜像检测、轮轴测算与 4K AO 烘焙。</p>
+            </div>
+            <div class="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)]">
+              <div class="font-mono font-semibold text-[var(--primary)]">make_concept_board.py --ref ... --style &lt;style&gt; --pbr-preset &lt;pbr&gt;</div>
+              <p class="text-[var(--muted-foreground)] m-0 mt-1">自动提取参考图 5 主色并按所选流派与 PBR 预设渲染 1920×1080 视觉概念展板。</p>
+            </div>
+            <div class="p-3 rounded-lg bg-[var(--content)] border border-[var(--border)]">
+              <div class="font-mono font-semibold text-[var(--primary)]">render_wt_6view.py --profile ... --gloss</div>
+              <p class="text-[var(--muted-foreground)] m-0 mt-1">依据包围盒自动计算 6 视角机位与双棚灯，联动 <code class="font-mono">body_phys_msk</code> 模拟清漆与哑光橡胶对比。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    (function initStandaloneFallback() {
+      const hostBg = getComputedStyle(document.documentElement).getPropertyValue('--background').trim();
+      if (!hostBg) {
+        const prefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+        document.body.classList.add(prefersLight ? 'standalone-light' : 'standalone-dark');
+        if (prefersLight) document.documentElement.classList.add('light');
+        const btn = document.getElementById('theme-toggle');
+        if (btn) {
+          btn.classList.remove('hidden');
+          btn.addEventListener('click', () => {
+            const isLight = document.body.classList.contains('standalone-light');
+            document.body.classList.toggle('standalone-light', !isLight);
+            document.body.classList.toggle('standalone-dark', isLight);
+            document.documentElement.classList.toggle('light', !isLight);
+            window.dispatchEvent(new Event('themechange'));
+          });
+        }
+      }
+    })();
+
+    const tabBtns = document.querySelectorAll('.tab-btn');
+    const tabPanels = document.querySelectorAll('.tab-panel');
+    function switchTab(id) {
+      tabBtns.forEach(btn => {
+        const active = btn.dataset.tab === id;
+        btn.className = active
+          ? 'tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer bg-[var(--primary)] text-[var(--primary-foreground)]'
+          : 'tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]';
+      });
+      tabPanels.forEach(p => p.classList.toggle('hidden', p.id !== 'panel-' + id));
+      if (id === 'pbr') drawPBR();
+    }
+    tabBtns.forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+
+    const STYLES = [
+      { id: 'itasha_clean', label: '清透痛车 · 四面精裁', cat: '二次元痛车', recPbr: 'gloss_porcelain', rule: '60% 浅明基底 + 25% 氛围辅色 + 10% 深色压边 + 5% 高光金属线', desc: '突出角色面部清晰度与通透质感，大面积干净留白配极简几何切线，避免杂乱堆叠。' },
+      { id: 'astral_elegance', label: '星轨礼服 · 典雅几何', cat: '二次元痛车', recPbr: 'gloss_metallic', rule: '50% 深邃星渊/宝蓝 + 28% 亮蓝/冰青 + 14% 冷白 + 8% 香槟金镀层', desc: '融合深邃珠光车漆、炮塔星盘同心金环与 2px 镜面镶边，兼顾礼服华贵感与装甲几何张力。' },
+      { id: 'cyber_mecha', label: '赛博机甲 · 工业铭文', cat: '机能科幻', recPbr: 'anodized_titanium', rule: '55% 钛钢冷灰 + 25% 炭黑结构块 + 12% 冰青信号带 + 8% 警示亮黄', desc: '硬核工业机能美学，用 4K 逐像素硬边多边形分缝、警示斜纹与技术编号强化结构层次。' },
+      { id: 'racing_livery', label: '赛车拉花 · 竞速条纹', cat: '竞速潮流', recPbr: 'candy_clearcoat', rule: '50% 糖果主漆 + 25% 碳黑/冷白对比 + 18% 高速斜切拉花 + 7% 荧光点缀', desc: 'GT 赛车与超跑拉花构图，贯通双条纹、车号铭牌与撞色轮毂外唇环赋予重装甲极致速度感。' },
+      { id: 'splinter_camo', label: '现代几何 · 碎裂迷彩', cat: '现代战术', recPbr: 'tactical_satin', rule: '40% 主迷彩底 + 30% 中度冷灰 + 20% 深色折线块 + 10% 浅色破形块', desc: '用 ShaderNode Position 数学切割生成绝对锐利的 4K 几何碎裂迷彩（瑞典 M90 / 苏-57 风），零锯齿。' },
+      { id: 'historical_realistic', label: '历史写实 · 原厂战损', cat: '写实军事', recPbr: 'weathered_matte', rule: '75% 考证军用标准主漆 + 15% 战术识别带 + 10% 棱边露钢与重 AO', desc: '还原真实部队涂装与干净写实旧化，完整保留原版 4K 铆钉焊缝并彻底清除脏油糊斑。' },
+      { id: 'stealth_blackgold', label: '暗夜黑武士 · 极简黑金', cat: '极简奢华', recPbr: 'carbon_stealth', rule: '80% 曜石碳黑 + 12% 深枪灰结构层 + 8% 香槟金/赤红极细切边', desc: '以“同色不同光泽”的极简暗夜美学为核心，碳黑与亮黑层次叠加极细镜面金边。' },
+      { id: 'bare_metal_ace', label: '王牌银翼 · 原铝涂装', cat: '空战经典', recPbr: 'bare_aluminum', rule: '68% 分板色差拉丝原铝 + 20% 机鼻/翼尖识别色 + 12% 闪电带与徽章', desc: '专为战机与裸金属载具定制，突出航空蒙皮金属反射、防眩光哑黑机鼻与高可视王牌条纹。' }
+    ];
+
+    const PRESETS = [
+      { name: 'gloss_porcelain',   label: '冰瓷钢琴清漆', r: 222, b: 56,  col: '#EDF3F8', note: '冰瓷钢琴清漆（base R=222, B=56）：流动高光清透锐利，适合白蓝/冰雪/高明度痛车。' },
+      { name: 'gloss_metallic',    label: '豪华珠光金属', r: 208, b: 96,  col: '#2B56C8', note: '豪华珠光金属（base R=208, B=96）：深色车漆呈现跑车级金属珠光过渡，配镜面香槟金镀层。' },
+      { name: 'candy_clearcoat',   label: '糖果电镀清漆', r: 236, b: 148, col: '#D9386A', note: '糖果电镀清漆（base R=236, B=148）：镜面级超跑清漆配高金属底漆，适合樱红/赛车拉花/高饱和痛车。' },
+      { name: 'ceramic_pastel',    label: '奶油釉面微光', r: 188, b: 18,  col: '#F5D9E6', note: '奶油釉面微光（base R=188, B=18）：温润低金属瓷釉与极浅 AO，不脏肤色，适合粉彩/水彩痛车。' },
+      { name: 'anodized_titanium', label: '阳极氧化钛金', r: 176, b: 214, col: '#4E5D72', note: '阳极氧化钛金（base R=176, B=214）：丝缎高金属钛合金质感配冷色锐利棱边，适合赛博机甲与科幻风。' },
+      { name: 'bare_aluminum',     label: '拉丝原铝蒙皮', r: 196, b: 226, col: '#C8D0D8', note: '拉丝原铝蒙皮（base R=196, B=226）：真实航空裸金属高反光蒙皮，专为银翼战机与金属载具定制。' },
+      { name: 'tactical_satin',    label: '机能半哑烤漆', r: 146, b: 48,  col: '#2E3A4A', note: '机能半哑烤漆（base R=146, B=48）：工业机能细腻半哑无油污，适合现代碎裂迷彩与罗德岛工业风。' },
+      { name: 'carbon_stealth',    label: '碳纤暗夜隐身', r: 126, b: 62,  col: '#1B2028', note: '碳纤暗夜隐身（base R=126, B=62）：深邃微缎黑漆与镜面金银细边拉开强烈光泽反差，适合黑武士风。' },
+      { name: 'weathered_matte',   label: '写实军用哑光', r: 92,  b: 22,  col: '#4A5448', note: '写实军用哑光（base R=92, B=22）：战场低反光哑光配 0.20 棱边露钢，还原写实历史涂装。' },
+      { name: 'desert_dusty',      label: '沙尘战损旧化', r: 64,  b: 12,  col: '#A89372', note: '沙尘战损重旧化（base R=64, B=12）：极低反光粗颗粒哑光配强 3D AO 与暖砂砾棱边磨损。' },
+      { name: 'chrome_trim',       label: '分区·镜面镀铬', r: 238, b: 235, col: '#E6CE9E', note: '功能分区（metal R=232–244, B=226–242）：用于星轨环、炮口制退器、牵引钩与轮毂外唇。' },
+      { name: 'matte_rubber',      label: '分区·哑光黑胶', r: 46,  b: 4,   col: '#1B1F26', note: '功能分区（rubber R=32–56, B=2–6）：专供轮胎/履带胶垫/挡泥板，彻底杜绝胎面塑料泛白。' }
+    ];
+
+    let curStyleId = 'itasha_clean';
+    let curPresetName = 'gloss_porcelain';
+    let curR = 222, curB = 56, curCol = '#EDF3F8';
+    let derivedRoles = null;
+
+    const styleGrid = document.getElementById('style-grid');
+    const styleDetail = document.getElementById('style-detail');
+    const comboBadge = document.getElementById('combo-badge');
+    const presetsEl = document.getElementById('pbr-presets');
+    const sliderR = document.getElementById('slider-r');
+    const sliderB = document.getElementById('slider-b');
+    const valR = document.getElementById('val-r');
+    const valB = document.getElementById('val-b');
+    const byteR = document.getElementById('byte-r');
+    const byteB = document.getElementById('byte-b');
+    const badgeEl = document.getElementById('preset-badge');
+    const noteEl = document.getElementById('pbr-note');
+    const genPromptEl = document.getElementById('generated-prompt');
+
+    function updateGeneratedPrompt() {
+      const st = STYLES.find(s => s.id === curStyleId) || STYLES[0];
+      const pbrObj = PRESETS.find(p => p.name === curPresetName);
+      const pbrLabel = pbrObj ? `${pbrObj.label}（${curPresetName}）` : `自定义（R=${curR}, B=${curB}）`;
+      comboBadge.textContent = `${curStyleId} × ${curPresetName}`;
+      let paletteTxt = '';
+      if (derivedRoles && derivedRoles.length === 5) {
+        paletteTxt = `\n- 参考图派生整车配色：主甲 ${derivedRoles[0].hex} / 辅色 ${derivedRoles[1].hex} / 骨架 ${derivedRoles[2].hex} / 切线 ${derivedRoles[3].hex} / 金属 ${derivedRoles[4].hex}`;
+      }
+      genPromptEl.textContent = `使用 wt-custom-skin 以我提供的参考图为 <载具名> 设计整车涂装：\n- 涂装流派：${st.label}（${st.id}）\n- PBR 材质：${pbrLabel}${paletteTxt}\n- 先生成 1920x1080 视觉概念展板与蓝图供确认，确认后用 Blender GPU 烘焙并部署。`;
+    }
+
+    // ================= 纯前端本地拖图实时分析（对应 analyze_ref_style.py 规则） =================
+    function rgbToHexJs(r, g, b) {
+      return '#' + [r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('').toUpperCase();
+    }
+    function rgbToHsvJs(r, g, b) {
+      const rn = r / 255, gn = g / 255, bn = b / 255;
+      const mx = Math.max(rn, gn, bn), mn = Math.min(rn, gn, bn), df = mx - mn;
+      let h = 0;
+      if (df > 1e-5) {
+        if (mx === rn) h = 60 * (((gn - bn) / df) % 6);
+        else if (mx === gn) h = 60 * ((bn - rn) / df + 2);
+        else h = 60 * ((rn - gn) / df + 4);
+      }
+      if (h < 0) h += 360;
+      return [h, mx > 1e-5 ? df / mx : 0, mx];
+    }
+    function isSkinJs(h, s, v) { return h >= 6 && h <= 42 && s >= 0.10 && s <= 0.52 && v >= 0.58 && v <= 0.97; }
+    function colorDistJs(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+
+    function analyzeLocalImage(imgEl) {
+      const cvs = document.createElement('canvas');
+      const scale = Math.min(1, 140 / Math.max(imgEl.naturalWidth || 1, imgEl.naturalHeight || 1));
+      const w = Math.max(16, Math.round((imgEl.naturalWidth || 140) * scale));
+      const h = Math.max(16, Math.round((imgEl.naturalHeight || 140) * scale));
+      cvs.width = w; cvs.height = h;
+      const ctx = cvs.getContext('2d');
+      ctx.drawImage(imgEl, 0, 0, w, h);
+      const data = ctx.getImageData(0, 0, w, h).data;
+
+      // 量化桶聚类（快速稳健）
+      const buckets = new Map();
+      let sumV = 0, sumS = 0, dk = 0, br = 0, vivid = 0, warm = 0, cool = 0, olive = 0, pinkRed = 0, chromN = 0, total = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        const [hh, ss, vv] = rgbToHsvJs(r, g, b);
+        total++; sumV += vv; sumS += ss;
+        if (vv < 0.28) dk++;
+        if (vv > 0.76) br++;
+        if (ss > 0.45 && vv > 0.30) vivid++;
+        if (ss > 0.14) {
+          chromN++;
+          if (hh <= 65 || hh >= 315) warm++;
+          if (hh >= 150 && hh <= 265) cool++;
+          if (hh >= 28 && hh <= 115 && ss < 0.48) olive++;
+          if ((hh <= 22 || hh >= 318) && ss > 0.25) pinkRed++;
+        }
+        const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+        let bk = buckets.get(key);
+        if (!bk) { bk = { r: 0, g: 0, b: 0, n: 0 }; buckets.set(key, bk); }
+        bk.r += r; bk.g += g; bk.b += b; bk.n++;
+      }
+      const clusters = Array.from(buckets.values()).map(bk => {
+        const rgb = [bk.r / bk.n, bk.g / bk.n, bk.b / bk.n];
+        const [hh, ss, vv] = rgbToHsvJs(rgb[0], rgb[1], rgb[2]);
+        return { rgb, hex: rgbToHexJs(rgb[0], rgb[1], rgb[2]), ratio: bk.n / total, h: hh, s: ss, v: vv, skin: isSkinJs(hh, ss, vv) };
+      }).sort((a, b) => b.ratio - a.ratio).slice(0, 24);
+
+      const meanV = sumV / total, meanS = sumS / total, dkR = dk / total, brR = br / total, vivR = vivid / total;
+      const wR = chromN > 20 ? warm / chromN : 0.3, cR = chromN > 20 ? cool / chromN : 0.4;
+      const olR = chromN > 20 ? olive / chromN : 0.1, prR = chromN > 20 ? pinkRed / chromN : 0.05;
+
+      // 5 角色语义分配
+      const primary = clusters.reduce((best, c) => {
+        let sc = c.ratio * (c.skin ? 0.22 : 1.3) * (c.v < 0.10 ? 0.65 : 1.0);
+        if (dkR > 0.55 && c.v < 0.25) sc *= 1.6;
+        return sc > best.sc ? { sc, c } : best;
+      }, { sc: -1, c: clusters[0] }).c;
+
+      const darkCands = clusters.filter(c => c.v <= 0.38 && !c.skin);
+      const darkRgb = darkCands.length ? darkCands.sort((a, b) => b.ratio * (1.2 - b.v) - a.ratio * (1.2 - a.v))[0].rgb : [28, 36, 52];
+
+      const secCands = clusters.filter(c => colorDistJs(c.rgb, primary.rgb) > 55 && colorDistJs(c.rgb, darkRgb) > 45);
+      const secRgb = secCands.length ? secCands.sort((a, b) => b.ratio * (b.skin ? 0.4 : 1.0) - a.ratio * (a.skin ? 0.4 : 1.0))[0].rgb : [74, 128, 168];
+
+      const accCands = clusters.filter(c => colorDistJs(c.rgb, primary.rgb) > 65 && colorDistJs(c.rgb, darkRgb) > 55);
+      const accRgb = accCands.length
+        ? accCands.sort((a, b) => ((0.35 + b.s * 1.8) * (0.4 + b.v) * (b.skin ? 0.3 : 1)) - ((0.35 + a.s * 1.8) * (0.4 + a.v) * (a.skin ? 0.3 : 1)))[0].rgb
+        : (cR >= wR ? [132, 226, 246] : [230, 206, 158]);
+
+      const trimRgb = (meanS < 0.16 && olR > 0.22) ? [196, 200, 204] : (wR > cR + 0.08 ? [232, 208, 160] : [214, 232, 244]);
+
+      derivedRoles = [
+        { label: '主装甲基底', ratio: '48%', rgb: primary.rgb, hex: rgbToHexJs(...primary.rgb) },
+        { label: '几何分色辅色', ratio: '22%', rgb: secRgb, hex: rgbToHexJs(...secRgb) },
+        { label: '深色骨架压重', ratio: '16%', rgb: darkRgb, hex: rgbToHexJs(...darkRgb) },
+        { label: '高光切线/拉花', ratio: '9%', rgb: accRgb, hex: rgbToHexJs(...accRgb) },
+        { label: '金属镀层/标识', ratio: '5%', rgb: trimRgb, hex: rgbToHexJs(...trimRgb) }
+      ];
+
+      // 自动推荐流派 + PBR
+      let recStyle = 'itasha_clean', recPbr = 'gloss_porcelain';
+      if (dkR > 0.48 && meanS < 0.35) { recStyle = 'stealth_blackgold'; recPbr = 'carbon_stealth'; }
+      else if (olR > 0.32 && meanS < 0.32) { recStyle = 'historical_realistic'; recPbr = (wR > 0.48 && meanV > 0.45) ? 'desert_dusty' : 'weathered_matte'; }
+      else if (vivR > 0.42 && prR > 0.28) { recStyle = 'racing_livery'; recPbr = 'candy_clearcoat'; }
+      else if (brR > 0.36 && wR > cR + 0.08) { recStyle = 'itasha_clean'; recPbr = 'ceramic_pastel'; }
+      else if (brR > 0.30 && cR >= wR) { recStyle = 'itasha_clean'; recPbr = 'gloss_porcelain'; }
+      else if (cR > wR && dkR > 0.22) { recStyle = 'astral_elegance'; recPbr = 'gloss_metallic'; }
+      else if (meanS < 0.24) { recStyle = 'cyber_mecha'; recPbr = 'anodized_titanium'; }
+
+      const tempTxt = wR > cR + 0.10 ? '暖色调' : (cR > wR + 0.10 ? '冷色调' : '冷暖平衡');
+      const brTxt = meanV >= 0.65 ? '高明度清透' : (meanV <= 0.36 ? '深邃暗调' : '均衡中明度');
+      const satTxt = meanS >= 0.42 ? '高饱和鲜明' : (meanS <= 0.20 ? '低饱和克制' : '中等柔和饱和');
+
+      document.getElementById('ref-dna-summary').textContent = `图像 DNA：${brTxt} · ${tempTxt} · ${satTxt}（明度 ${Math.round(meanV*100)}% / 饱和度 ${Math.round(meanS*100)}%）`;
+      const recBadge = document.getElementById('ref-rec-badge');
+      recBadge.classList.remove('hidden');
+      recBadge.textContent = `自动推荐：${recStyle} × ${recPbr}`;
+
+      const swEl = document.getElementById('ref-role-swatches');
+      swEl.innerHTML = derivedRoles.map((r, idx) => `
+        <button data-hex="${r.hex}" class="derived-sw p-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-left cursor-pointer">
+          <div class="flex items-center gap-2">
+            <span class="w-5 h-5 rounded border border-[var(--border)] shrink-0" style="background:${r.hex}"></span>
+            <div class="min-w-0">
+              <div class="text-xs font-semibold truncate">${r.label}</div>
+              <div class="text-xs font-mono text-[var(--muted-foreground)]">${r.hex} · ${r.ratio}</div>
+            </div>
+          </div>
+        </button>`).join('');
+      swEl.querySelectorAll('.derived-sw').forEach(b => b.addEventListener('click', () => { curCol = b.dataset.hex; drawPBR(); }));
+
+      // 自动切换至推荐流派与 PBR 并以主甲色预览材质球
+      curStyleId = recStyle;
+      const pObj = PRESETS.find(p => p.name === recPbr) || PRESETS[0];
+      curPresetName = pObj.name; curR = pObj.r; curB = pObj.b; curCol = derivedRoles[0].hex;
+      sliderR.value = curR; sliderB.value = curB; noteEl.textContent = pObj.note;
+      renderStyles(); renderPresets(); updateReadouts();
+    }
+
+    function handleRefFile(file) {
+      if (!file || !file.type.startsWith('image/')) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = document.getElementById('ref-preview-img');
+        img.onload = () => analyzeLocalImage(img);
+        img.src = ev.target.result;
+        img.classList.remove('hidden');
+        document.getElementById('ref-placeholder').classList.add('hidden');
+      };
+      reader.readAsDataURL(file);
+    }
+    const refInput = document.getElementById('ref-file-input');
+    const refDrop = document.getElementById('ref-dropzone');
+    if (refInput) refInput.addEventListener('change', e => handleRefFile(e.target.files?.[0]));
+    if (refDrop) {
+      refDrop.addEventListener('dragover', e => { e.preventDefault(); refDrop.style.borderColor = 'var(--primary)'; });
+      refDrop.addEventListener('dragleave', () => { refDrop.style.borderColor = 'var(--border)'; });
+      refDrop.addEventListener('drop', e => { e.preventDefault(); refDrop.style.borderColor = 'var(--border)'; handleRefFile(e.dataTransfer?.files?.[0]); });
+    }
+
+    function renderStyles() {
+      styleGrid.innerHTML = STYLES.map(s => {
+        const active = s.id === curStyleId;
+        return `<button data-style="${s.id}" class="style-card text-left p-3 rounded-lg border transition cursor-pointer ${
+          active ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]'
+                 : 'bg-[var(--content)] text-[var(--foreground)] border-[var(--border)]'
+        }">
+          <div class="flex items-center justify-between text-xs opacity-80"><span>${s.cat}</span><span class="font-mono">${s.id}</span></div>
+          <div class="text-xs sm:text-sm font-semibold mt-1">${s.label}</div>
+          <div class="text-xs opacity-80 mt-1 font-mono">推荐: ${s.recPbr}</div>
+        </button>`;
+      }).join('');
+      const st = STYLES.find(s => s.id === curStyleId);
+      styleDetail.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="text-sm font-semibold">${st.label} <span class="text-xs font-mono text-[var(--muted-foreground)]">(${st.id})</span></div>
+          <span class="text-xs font-mono px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">推荐材质：${st.recPbr}</span>
+        </div>
+        <p class="text-xs text-[var(--muted-foreground)] m-0">${st.desc}</p>
+        <div class="text-xs"><span class="text-[var(--muted-foreground)]">推荐色彩面积配比：</span><span class="font-medium">${st.rule}</span></div>`;
+      styleGrid.querySelectorAll('.style-card').forEach(btn => btn.addEventListener('click', () => {
+        curStyleId = btn.dataset.style;
+        const picked = STYLES.find(x => x.id === curStyleId);
+        const rec = PRESETS.find(p => p.name === picked.recPbr);
+        if (rec) {
+          curPresetName = rec.name; curR = rec.r; curB = rec.b; curCol = rec.col;
+          sliderR.value = curR; sliderB.value = curB; noteEl.textContent = rec.note;
+        }
+        renderStyles();
+        renderPresets();
+        updateReadouts();
+      }));
+    }
+
+    function renderPresets() {
+      presetsEl.innerHTML = PRESETS.map((p, i) => {
+        const active = p.name === curPresetName;
+        return `<button data-idx="${i}" class="pbr-pre p-2 rounded-lg border text-left cursor-pointer ${
+          active ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]'
+                 : 'border-[var(--border)] bg-[var(--content)] text-[var(--foreground)]'
+        }">
+          <div class="text-xs font-semibold">${p.label}</div>
+          <div class="text-xs font-mono opacity-80">${p.name} · R${p.r}/B${p.b}</div>
+        </button>`;
+      }).join('');
+      presetsEl.querySelectorAll('.pbr-pre').forEach(btn => btn.addEventListener('click', () => {
+        const p = PRESETS[Number(btn.dataset.idx)];
+        curR = p.r; curB = p.b; curCol = p.col; curPresetName = p.name;
+        sliderR.value = curR; sliderB.value = curB; noteEl.textContent = p.note;
+        renderPresets();
+        updateReadouts();
+      }));
+    }
+
+    function hexToRgb(hex) { const v = parseInt(hex.slice(1), 16); return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; }
+    function updateReadouts() {
+      valR.textContent = curR; valB.textContent = curB;
+      byteR.textContent = `Smooth = ${curR}`; byteB.textContent = `Metallic = ${curB}`;
+      badgeEl.textContent = curPresetName;
+      updateGeneratedPrompt();
+      drawPBR();
+    }
+    sliderR.addEventListener('input', () => { curR = Number(sliderR.value); curPresetName = 'custom'; renderPresets(); updateReadouts(); });
+    sliderB.addEventListener('input', () => { curB = Number(sliderB.value); curPresetName = 'custom'; renderPresets(); updateReadouts(); });
+    document.querySelectorAll('.col-swatch').forEach(b => b.addEventListener('click', () => { curCol = b.dataset.col; drawPBR(); }));
+    document.getElementById('copy-prompt-btn').addEventListener('click', (e) => {
+      navigator.clipboard?.writeText(genPromptEl.textContent);
+      e.target.textContent = '已复制';
+      setTimeout(() => e.target.textContent = '复制指令', 1200);
+    });
+
+    function drawPBR() {
+      const cvs = document.getElementById('pbr-canvas');
+      if (!cvs) return;
+      const ctx = cvs.getContext('2d');
+      const W = cvs.width, H = cvs.height;
+      const isLight = document.documentElement.classList.contains('light');
+      const bg = ctx.createLinearGradient(0, 0, 0, H);
+      bg.addColorStop(0, isLight ? '#dbe3ee' : '#131926');
+      bg.addColorStop(1, isLight ? '#c3cedd' : '#0b0f18');
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+
+      const cx = W * 0.5, cy = H * 0.46, rad = 78;
+      const [br, bgc, bb] = hexToRgb(curCol).map(v => v / 255);
+      const smooth = curR / 255, metal = curB / 255;
+      const shininess = 4 + Math.pow(smooth, 3.2) * 210;
+      const specStrength = 0.08 + smooth * 0.85;
+      const l1 = [-0.48, -0.58, 0.66], l2 = [0.65, 0.32, 0.68];
+      for (let y = Math.floor(cy - rad); y <= Math.ceil(cy + rad); y += 2) {
+        for (let x = Math.floor(cx - rad); x <= Math.ceil(cx + rad); x += 2) {
+          const nx = (x - cx) / rad, ny = (y - cy) / rad, r2 = nx * nx + ny * ny;
+          if (r2 > 1.0) continue;
+          const nz = Math.sqrt(1.0 - r2);
+          const ndl1 = Math.max(0, nx * l1[0] + ny * l1[1] + nz * l1[2]);
+          const ndl2 = Math.max(0, nx * l2[0] + ny * l2[1] + nz * l2[2]);
+          const diff = (0.18 + 0.82 * ndl1 + 0.25 * ndl2) * (1.0 - metal * 0.62);
+          const h1l = Math.hypot(l1[0], l1[1], l1[2] + 1.0);
+          const sp1 = Math.pow(Math.max(0, (nx * l1[0] + ny * l1[1] + nz * (l1[2] + 1.0)) / h1l), shininess) * specStrength;
+          const h2l = Math.hypot(l2[0], l2[1], l2[2] + 1.0);
+          const sp2 = Math.pow(Math.max(0, (nx * l2[0] + ny * l2[1] + nz * (l2[2] + 1.0)) / h2l), shininess * 0.6) * specStrength * 0.45;
+          const fresnel = Math.pow(1.0 - nz, 3.2) * (0.12 + smooth * 0.55);
+          const envBand = (0.35 + 0.65 * Math.max(0, -ny)) * metal * (0.25 + smooth * 0.55);
+          const sr = (1.0 - metal) + metal * Math.min(1.0, br * 1.15 + 0.12);
+          const sg = (1.0 - metal) + metal * Math.min(1.0, bgc * 1.15 + 0.12);
+          const sb = (1.0 - metal) + metal * Math.min(1.0, bb * 1.15 + 0.12);
+          ctx.fillStyle = `rgb(${Math.min(255, Math.round((br * diff + sr * (sp1 + envBand * 0.7) + 0.72 * sp2 * sr + fresnel * 0.78) * 255))},${Math.min(255, Math.round((bgc * diff + sg * (sp1 + envBand * 0.75) + 0.85 * sp2 * sg + fresnel * 0.86) * 255))},${Math.min(255, Math.round((bb * diff + sb * (sp1 + envBand * 0.82) + sp2 * sb + fresnel * 0.96) * 255))})`;
+          ctx.fillRect(x, y, 2, 2);
+        }
+      }
+      ctx.fillStyle = isLight ? '#334155' : '#94a3b8';
+      ctx.font = '12px monospace'; ctx.textAlign = 'center';
+      ctx.fillText(`R=${curR} (Smooth)  |  B=${curB} (Metal)  |  ${curCol}`, W * 0.5, H - 10);
+    }
+
+    noteEl.textContent = PRESETS[0].note;
+    renderStyles();
+    renderPresets();
+    updateReadouts();
+    window.addEventListener('themechange', drawPBR);
+
+    const STEPS = [
+      {
+        num: '01', short: '体检与风格选择', title: '步骤 01 · 自动环境体检（--doctor）、目标确认与风格选择',
+        goal: '通过 wt_env.py 自动探测路径，确认唯一载具 ID，并在 8 套涂装流派 × 10 套 PBR 材质预设中选择或混搭方案。',
+        inputs: '目标载具名、参考图、选定的 style 与 pbr_preset',
+        outputs: '通过体检的环境字典、唯一 <unit_id> 与锁定风格组合',
+        cmd: 'python ./skills/wt-custom-skin/scripts/wt_skin_toolkit.py --list-styles',
+        gate: '确认无路径硬编码；参考图存在防盗水印时须先向用户说明并确认处理方案。'
+      },
+      {
+        num: '02', short: '视觉概念展板', title: '步骤 02 · 自动提取主色并生成 1920×1080 视觉方案展板',
+        goal: '用 K-Means 自动采样参考图 5 主色比例，结合实车视图与选定涂装流派/PBR 预设生成方案板供确认。',
+        inputs: '参考原图 + --style + 可选 --pbr-preset + 可选实车视图',
+        outputs: 'concept_board.png（1920×1080）',
+        cmd: 'python ./skills/wt-custom-skin/scripts/make_concept_board.py --ref <ref.jpg> --style racing_livery --pbr-preset candy_clearcoat --out concept_board.png',
+        gate: '流派构图、色板比例与材质抛光方向获得确认后再进入 4K 烘焙。'
+      },
+      {
+        num: '03', short: '单命令 3D 预处理', title: '步骤 03 · 一条命令拆包 LOD 0、UV 诊断、轮轴测算与 4K AO',
+        goal: '运行 prep_wt_vehicle.py 一次性完成模型解包、全材质槽分组、UV 镜像率测算、轮轴聚类与 4K 3D AO/倒角预烤。',
+        inputs: '<unit_id>、<model_name>、--vehicle-type ground|air',
+        outputs: 'vehicle_profile.json、*_base.blend、raw_4view.png、lfull/rfull、4K AO 与棱边图',
+        cmd: 'python ./skills/wt-custom-skin/scripts/prep_wt_vehicle.py --unit it_freccia --model freccia --vehicle-type ground',
+        gate: '核对 vehicle_profile.json 中的 primary_groups 覆盖全部跨槽位贴图，且 detected_wheels 坐标准确。'
+      },
+      {
+        num: '04', short: '制作高清面板', title: '步骤 04 · 制作无畸变立绘面板与统一色彩分级',
+        goal: '依据 raw_4view.png 避开散热铁网与外挂箱，保持原图比例精裁并做超椭圆柔边羽化与阴影色温统一。',
+        inputs: '参考原图 + vehicle_profile.json 平整平面坐标',
+        outputs: 'panel_front / left / right / rear 高清 PNG',
+        cmd: 'python make_<unit>_panels.py',
+        gate: '严禁非等比拉伸；人物面部与铭文必须远离折角、格栅与外挂箱。'
+      },
+      {
+        num: '05', short: 'GPU 逐像素烘焙', title: '步骤 05 · Blender Cycles GPU 逐像素部件与 3D 投影烘焙',
+        goal: '使用 ShaderNode NewGeometry.Position 进行 4K 逐像素分色、碎裂迷彩、星轨环与 3D 径向轮毂烘焙。',
+        inputs: '*_base.blend、高清面板、detected_wheels 轮轴参数',
+        outputs: '*_part_base.png、3 通道 body_phys_msk.png、四面投影图与遮罩',
+        cmd: 'blender_run(action="submit", kind="headless", engine="CYCLES", gpu=true, script_file="bake_master.py")',
+        gate: '不要传 bootstrap=false；颜色烘焙须使用 view_transform="Standard"。'
+      },
+      {
+        num: '06', short: 'PBR 合成与部署', title: '步骤 06 · 串图隔离、10 套声明式 PBR _n.dds 与 DX9 无损写出',
+        goal: '调用 wt_skin_toolkit.py 隔离镜像与轮毂 UV，按选定 PBR 预设重构 4K/2K/1K _n.dds，导出 DX9 A8R8G8B8 与 .blk。',
+        inputs: '烘焙贴图 + raw_textures 原生法线 + 选定 PBR 预设',
+        outputs: 'UserSkins/<skin>/ 全套 DX9 _c/_a/_n.dds 与 <unit_id>.blk',
+        cmd: 'python compose_<unit>.py  # uses wt_skin_toolkit.build_normal_dds_from_preset & write_dx9_dds',
+        gate: '陆战 _c 必为 Alpha=0、空战 _a 必为 Alpha=255，严禁 DX10 扩展头。'
+      },
+      {
+        num: '07', short: '六视角渲染质检', title: '步骤 07 · 包围盒自适应六视角 GPU 渲染验收与热重载',
+        goal: '运行 render_wt_6view.py 自动推算 6 视角机位与清漆/哑光橡胶材质对比，肉眼复核无缺陷后交付。',
+        inputs: 'vehicle_profile.json、final_png 目录、body_phys_msk.png',
+        outputs: '6 张 1280×720 渲染图、3×2 总览图与可旋转检视 .blend',
+        cmd: 'blender -b --python ./skills/wt-custom-skin/scripts/render_wt_6view.py -- --profile vehicle_profile.json --final-dir final_png --out-dir renders_6view --gloss',
+        gate: '核查轮胎、轮毂、车尾与文字零缺陷，在战雷车库按 Alt + F9 实机重载验证。'
+      }
+    ];
+
+    let curStep = 0;
+    const nodesEl = document.getElementById('step-nodes');
+    const detailEl = document.getElementById('step-detail');
+    const counterEl = document.getElementById('step-counter');
+    function renderSteps() {
+      counterEl.textContent = `${curStep + 1} / ${STEPS.length}`;
+      nodesEl.innerHTML = STEPS.map((s, idx) => {
+        const active = idx === curStep;
+        return `<button data-step="${idx}" class="text-left p-2.5 rounded-lg border transition cursor-pointer ${
+          active ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]'
+                 : 'bg-[var(--content)] text-[var(--foreground)] border-[var(--border)]'
+        }"><div class="text-xs font-mono opacity-80">STEP ${s.num}</div><div class="text-xs font-semibold mt-0.5 leading-snug">${s.short}</div></button>`;
+      }).join('');
+      const st = STEPS[curStep];
+      detailEl.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm sm:text-base font-semibold">${st.title}</h3>
+          <span class="text-xs font-mono px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[var(--primary)]">STAGE ${st.num}</span>
+        </div>
+        <p class="text-xs sm:text-sm text-[var(--muted-foreground)] m-0">${st.goal}</p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)]"><div class="text-[var(--muted-foreground)] mb-1">输入依赖</div><div class="font-medium">${st.inputs}</div></div>
+          <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)]"><div class="text-[var(--muted-foreground)] mb-1">产出产物</div><div class="font-medium">${st.outputs}</div></div>
+        </div>
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <span class="text-[var(--muted-foreground)]">通用调用命令</span>
+            <button id="copy-cmd-btn" class="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] cursor-pointer">复制命令</button>
+          </div>
+          <pre class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono text-xs overflow-x-auto m-0 text-[var(--code-foreground)]">${st.cmd.replace(/</g,'&lt;')}</pre>
+        </div>
+        <div class="p-3 rounded-lg border border-[var(--border)] bg-[var(--card)] flex items-start gap-2 text-xs">
+          <span class="font-mono font-semibold text-[var(--warning)] shrink-0">[门禁]</span>
+          <span>${st.gate}</span>
+        </div>`;
+      nodesEl.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { curStep = Number(b.dataset.step); renderSteps(); }));
+      const cb = document.getElementById('copy-cmd-btn');
+      if (cb) cb.addEventListener('click', () => { navigator.clipboard?.writeText(st.cmd); cb.textContent = '已复制'; setTimeout(() => cb.textContent = '复制命令', 1200); });
+    }
+    document.getElementById('prev-step').addEventListener('click', () => { curStep = (curStep - 1 + STEPS.length) % STEPS.length; renderSteps(); });
+    document.getElementById('next-step').addEventListener('click', () => { curStep = (curStep + 1) % STEPS.length; renderSteps(); });
+    renderSteps();
+
+    const PITFALLS = {
+      jagged: {
+        badTitle: '反例：按面中心赋顶点色（Vertex Color）',
+        badDesc: '大尺寸侧裙与炮管由长三角形构成，按面中心填色会产生锯齿阶梯与纵向条纹。',
+        badSvg: `<svg viewBox="0 0 320 140" class="w-full h-auto rounded-lg"><rect width="320" height="140" fill="#1e293b"/><polygon points="20,20 160,20 20,120" fill="#2b56c8"/><polygon points="160,20 160,120 20,120" fill="#334155"/><polygon points="160,20 300,20 160,120" fill="#2b56c8"/><polygon points="300,20 300,120 160,120" fill="#334155"/><line x1="20" y1="70" x2="300" y2="70" stroke="#ef4444" stroke-dasharray="4 3" stroke-width="2"/><text x="160" y="134" fill="#fca5a5" font-size="12" text-anchor="middle">三角面边界撕裂直线色带</text></svg>`,
+        goodTitle: '正解：ShaderNode Position 逐像素 4K 烘焙',
+        goodDesc: '按每个像素真实 3D 世界坐标 (X, Y, Z) 实时求值，任何低模平面都能切出 4K 锐利直线与 2px 金属收边。',
+        goodSvg: `<svg viewBox="0 0 320 140" class="w-full h-auto rounded-lg"><rect width="320" height="140" fill="#1e293b"/><rect x="20" y="20" width="280" height="48" fill="#2b56c8"/><rect x="20" y="68" width="280" height="4" fill="#e6ce9e"/><rect x="20" y="72" width="280" height="48" fill="#334155"/><text x="160" y="134" fill="#86efac" font-size="12" text-anchor="middle">逐像素坐标切割：4K 零锯齿</text></svg>`
+      },
+      uvbleed: {
+        badTitle: '反例：直接投影，未剔除镜像与轮毂共享 UV',
+        badDesc: '战雷前侧裙、铆钉与轮毂常与车尾或对侧共享 UV，直接覆盖会造成镜像反字与轮毂串入车尾贴图。',
+        badSvg: `<svg viewBox="0 0 320 140" class="w-full h-auto rounded-lg"><rect width="320" height="140" fill="#1e293b"/><rect x="25" y="22" width="120" height="84" rx="6" fill="#38839e"/><text x="85" y="68" fill="#edf3f8" font-size="14" font-weight="bold" text-anchor="middle">AMIYA</text><circle cx="235" cy="64" r="40" fill="#334155" stroke="#64748b" stroke-width="4"/><circle cx="235" cy="64" r="22" fill="#edf3f8"/><text x="235" y="68" fill="#ef4444" font-size="12" font-weight="bold" text-anchor="middle">AYIMA</text><text x="160" y="130" fill="#fca5a5" font-size="12" text-anchor="middle">共享 UV 导致轮毂串图/反字</text></svg>`,
+        goodTitle: '正解：isolate_projection_masks() 膨胀遮罩隔离',
+        goodDesc: '从立绘投影遮罩中减去膨胀后的对侧 lfull/rfull 与轮组遮罩，保证左右独立正向且轮毂零串图。',
+        goodSvg: `<svg viewBox="0 0 320 140" class="w-full h-auto rounded-lg"><rect width="320" height="140" fill="#1e293b"/><rect x="25" y="22" width="120" height="84" rx="6" fill="#38839e"/><text x="85" y="68" fill="#edf3f8" font-size="14" font-weight="bold" text-anchor="middle">AMIYA</text><circle cx="235" cy="64" r="40" fill="#1b1f26" stroke="#475569" stroke-width="4"/><circle cx="235" cy="64" r="22" fill="#162134" stroke="#84e2f6" stroke-width="2.5"/><circle cx="235" cy="64" r="8" fill="#caddeb"/><text x="160" y="130" fill="#86efac" font-size="12" text-anchor="middle">侧甲正向清晰 · 轮毂零串图</text></svg>`
+      },
+      wheel: {
+        badTitle: '反例：用平面高度 Z 切割轮胎与轮毂',
+        badDesc: '平面 Z 阈值易漏掉顶部 5–6cm 胎齿导致蹭白；用 Z 区间切轮毂则会横穿胎壁形成难看横带。',
+        badSvg: `<svg viewBox="0 0 320 140" class="w-full h-auto rounded-lg"><rect width="320" height="140" fill="#1e293b"/><circle cx="160" cy="68" r="46" fill="#334155"/><path d="M130,30 A46,46 0 0,1 190,30 Z" fill="#edf3f8"/><rect x="114" y="60" width="92" height="16" fill="#60a5fa" fill-opacity="0.75"/><text x="160" y="132" fill="#fca5a5" font-size="12" text-anchor="middle">胎顶蹭白 + 水平色带横穿胎面</text></svg>`,
+        goodTitle: '正解：自动测算轮轴 + 3D 径向同心圆分层',
+        goodDesc: '由 prep_wt_vehicle.py 自动提取所有轮轴 (Xc_i, Zc)，在 ShaderNode 中用 r_min 同心分层包覆 360° 哑光黑胶与金属轮毂环。',
+        goodSvg: `<svg viewBox="0 0 320 140" class="w-full h-auto rounded-lg"><rect width="320" height="140" fill="#1e293b"/><circle cx="160" cy="66" r="46" fill="#161a22" stroke="#334155" stroke-width="3"/><circle cx="160" cy="66" r="25" fill="#1c2a42" stroke="#7ce0f4" stroke-width="3"/><circle cx="160" cy="66" r="14" fill="#26374e" stroke="#d2e4f0" stroke-width="2"/><circle cx="160" cy="66" r="4.5" fill="#d2e4f0"/><text x="160" y="132" fill="#86efac" font-size="12" text-anchor="middle">360° 纯黑橡胶 · 毫米级同心轮毂</text></svg>`
+      }
+    };
+    const pitStage = document.getElementById('pitfall-stage');
+    const pitBtns = document.querySelectorAll('.pit-btn');
+    function renderPitfall(key) {
+      pitBtns.forEach(b => {
+        const active = b.dataset.pit === key;
+        b.className = active
+          ? 'pit-btn px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer bg-[var(--primary)] text-[var(--primary-foreground)]'
+          : 'pit-btn px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer bg-[var(--content)] text-[var(--muted-foreground)] border border-[var(--border)]';
+      });
+      const d = PITFALLS[key];
+      pitStage.innerHTML = `
+        <div class="p-4 rounded-xl bg-[var(--content)] border border-[var(--border)] space-y-3">
+          <div class="flex items-center gap-2"><span class="px-2 py-0.5 rounded text-xs font-mono bg-[var(--card)] text-[var(--error)] border border-[var(--border)]">AVOID</span><h3 class="text-sm font-semibold">${d.badTitle}</h3></div>
+          ${d.badSvg}<p class="text-xs text-[var(--muted-foreground)] m-0 leading-relaxed">${d.badDesc}</p>
+        </div>
+        <div class="p-4 rounded-xl bg-[var(--content)] border border-[var(--border)] space-y-3">
+          <div class="flex items-center gap-2"><span class="px-2 py-0.5 rounded text-xs font-mono bg-[var(--card)] text-[var(--success)] border border-[var(--border)]">PASS</span><h3 class="text-sm font-semibold">${d.goodTitle}</h3></div>
+          ${d.goodSvg}<p class="text-xs text-[var(--muted-foreground)] m-0 leading-relaxed">${d.goodDesc}</p>
+        </div>`;
+    }
+    pitBtns.forEach(b => b.addEventListener('click', () => renderPitfall(b.dataset.pit)));
+    renderPitfall('jagged');
+  </script>
+</body>
+</html>
