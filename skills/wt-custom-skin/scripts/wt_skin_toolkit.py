@@ -556,18 +556,30 @@ def extract_micro_detail(raw_rgb, detect_wood=False):
     return hi, wood
 
 
-def extract_aircraft_panel_lines(raw_albedo_rgb, raw_normal_rgb=None, line_strength=0.42):
+def extract_aircraft_panel_lines(raw_albedo_rgb, raw_normal_rgb=None, line_strength=0.42, pure_normal=False):
     """
-    专为战机打造：联合提取原版航空蒙皮的精密接缝线、铆钉点阵与检修口盖线条，
+    专为战机打造：提取原版航空蒙皮的精密接缝线、铆钉点阵与检修口盖线条，
     完全滤除原版低频迷彩斑块与污渍，返回可直接乘到新漆面的亮度调制因子 [0.68..1.06]。
+    当 pure_normal=True（且提供 raw_normal_rgb）时，仅从 4K 切线法线提取纯物理铆钉/蒙皮缝，
+    彻底避免原版机身喷涂文字/机徽/数字（如机鼻型号字）渗印到痛机底漆。
     """
+    h, w = raw_albedo_rgb.shape[:2]
+    if pure_normal and raw_normal_rgb is not None:
+        n_arr = raw_normal_rgb
+        if n_arr.shape[:2] != (h, w):
+            n_arr = cv2.resize(n_arr, (w, h), interpolation=cv2.INTER_LINEAR)
+        nx = np.abs(n_arr[:, :, 0] - 0.5)
+        ny = np.abs(n_arr[:, :, 1] - 0.5)
+        n_mag = np.sqrt(nx * nx + ny * ny)
+        combined = np.clip((n_mag - 0.042) * 2.3, 0.0, 0.55)
+        return np.clip(1.0 - combined * line_strength, 0.68, 1.04)
+
     lum = (0.299 * raw_albedo_rgb[:, :, 0] + 0.587 * raw_albedo_rgb[:, :, 1] + 0.114 * raw_albedo_rgb[:, :, 2]).astype(np.float32)
     blur_fine = cv2.GaussianBlur(lum, (0, 0), sigmaX=3.0)
     # Only keep fine dark panel seams & rivets (suppress broad camo color changes)
     dark_seams = np.clip((blur_fine - lum) / np.maximum(blur_fine, 0.12), 0.0, 0.45)
 
     if raw_normal_rgb is not None:
-        h, w = lum.shape
         n_arr = raw_normal_rgb
         if n_arr.shape[:2] != (h, w):
             n_arr = cv2.resize(n_arr, (w, h), interpolation=cv2.INTER_LINEAR)
@@ -609,10 +621,15 @@ def check_normal_y_orientation(norm_png_path, ao_png_path=None):
     return info
 
 
-def isolate_projection_masks(m_left, m_right, m_front, m_rear, m_lfull, m_rfull, wheel_mask=None, dil_lr=9, dil_wheel=15):
+def isolate_projection_masks(
+    m_left, m_right, m_front, m_rear, m_lfull, m_rfull,
+    wheel_mask=None, uv_conflict=None, m_top=None,
+    dil_lr=9, dil_wheel=15, dil_conflict=5
+):
     """
-    陆战 4 面隔离：100% 隔离左右镜像共享 UV 与轮胎/轮毂共享 UV，避免镜像倒字与轮毂串图。
-    返回 (m_l, m_r, m_f, m_b, art_union)
+    陆战多面隔离：100% 隔离左右镜像共享 UV、同侧复用 UV 冲突区（uv_conflict）与轮胎/轮毂共享 UV。
+    - m_top=None 时向后兼容返回 5 元组 (m_l, m_r, m_f, m_b, art_union)
+    - 传入 m_top（引擎盖/车顶投影）时返回 6 元组 (m_l, m_r, m_f, m_b, m_t, art_union)
     """
     k_lr = np.ones((dil_lr, dil_lr), np.uint8)
     rfull_dil = cv2.dilate((m_rfull > 0.25).astype(np.uint8), k_lr).astype(np.float32)
@@ -624,13 +641,98 @@ def isolate_projection_masks(m_left, m_right, m_front, m_rear, m_lfull, m_rfull,
     else:
         not_wheel = 1.0
 
-    m_l = cv2.GaussianBlur(np.clip(m_left  * (1.0 - rfull_dil) * not_wheel, 0.0, 1.0), (5, 5), 0)
-    m_r = cv2.GaussianBlur(np.clip(m_right * (1.0 - lfull_dil) * not_wheel, 0.0, 1.0), (5, 5), 0)
+    if uv_conflict is not None:
+        k_c = np.ones((dil_conflict, dil_conflict), np.uint8)
+        not_conflict = 1.0 - cv2.dilate((uv_conflict > 0.15).astype(np.uint8), k_c).astype(np.float32)
+    else:
+        not_conflict = 1.0
+
+    guard = not_wheel * not_conflict
+    m_l = cv2.GaussianBlur(np.clip(m_left  * (1.0 - rfull_dil) * guard, 0.0, 1.0), (5, 5), 0)
+    m_r = cv2.GaussianBlur(np.clip(m_right * (1.0 - lfull_dil) * guard, 0.0, 1.0), (5, 5), 0)
     lr_u = np.clip(m_l + m_r, 0.0, 1.0)
-    m_f = cv2.GaussianBlur(np.clip(m_front * (1.0 - lr_u) * not_wheel, 0.0, 1.0), (7, 7), 0)
-    m_b = cv2.GaussianBlur(np.clip(m_rear  * (1.0 - np.clip(lr_u + m_f, 0.0, 1.0)) * not_wheel, 0.0, 1.0), (7, 7), 0)
-    art_union = np.clip(m_l + m_r + m_f + m_b, 0.0, 1.0)
+    m_f = cv2.GaussianBlur(np.clip(m_front * (1.0 - lr_u) * guard, 0.0, 1.0), (7, 7), 0)
+    m_b = cv2.GaussianBlur(np.clip(m_rear  * (1.0 - np.clip(lr_u + m_f, 0.0, 1.0)) * guard, 0.0, 1.0), (7, 7), 0)
+
+    if m_top is not None:
+        used = np.clip(lr_u + m_f + m_b, 0.0, 1.0)
+        m_t = cv2.GaussianBlur(np.clip(m_top * (1.0 - used) * guard, 0.0, 1.0), (5, 5), 0)
+        art_union = np.clip(used + m_t, 0.0, 1.0)
+        return m_l, m_r, m_f, m_b, m_t, art_union
+
+    art_union = np.clip(lr_u + m_f + m_b, 0.0, 1.0)
     return m_l, m_r, m_f, m_b, art_union
+
+
+def isolate_decal_layers(
+    layers, m_lfull=None, m_rfull=None, wheel_mask=None,
+    uv_conflict=None, mech_protect=None,
+    dil_lr=9, dil_wheel=15, dil_conflict=5, dil_mech=9
+):
+    """
+    面向声明式引擎（bake_wt_skin.py / compose_wt_skin.py）的通用多层贴花 UV 隔离器（陆战与空战统一）。
+    每条 layer 字典包含:
+      - id: str
+      - zone: str (e.g. left_side, right_side, engine_deck, turret_top, ufp, rear_hull, tail_left, top_planform...)
+      - mask: np.ndarray [H, W] float32 in [0..1]
+      - z_order: int (大值优先，后画层自动扣净下层，不混脏)
+      - allow_uv_conflict: bool (默认 False；为 False 时自动屏蔽复用/重叠 UV 岛)
+    返回 (isolated_masks_by_id, art_union, stats_by_id)
+    """
+    if not layers:
+        return {}, None, {}
+
+    ref_shape = layers[0]["mask"].shape
+    ones = np.ones(ref_shape, dtype=np.float32)
+
+    rfull_dil = cv2.dilate((m_rfull > 0.25).astype(np.uint8), np.ones((dil_lr, dil_lr), np.uint8)).astype(np.float32) if m_rfull is not None else None
+    lfull_dil = cv2.dilate((m_lfull > 0.25).astype(np.uint8), np.ones((dil_lr, dil_lr), np.uint8)).astype(np.float32) if m_lfull is not None else None
+    not_wheel = (1.0 - cv2.dilate((wheel_mask > 0.12).astype(np.uint8), np.ones((dil_wheel, dil_wheel), np.uint8)).astype(np.float32)) if wheel_mask is not None else ones
+    not_conflict = (1.0 - cv2.dilate((uv_conflict > 0.15).astype(np.uint8), np.ones((dil_conflict, dil_conflict), np.uint8)).astype(np.float32)) if uv_conflict is not None else ones
+    not_mech = (1.0 - cv2.dilate((mech_protect > 0.20).astype(np.uint8), np.ones((dil_mech, dil_mech), np.uint8)).astype(np.float32)) if mech_protect is not None else ones
+
+    left_zones = {"left_side", "turret_left", "tail_left", "fuselage_left", "top_wing_left"}
+    right_zones = {"right_side", "turret_right", "tail_right", "fuselage_right", "top_wing_right"}
+
+    # Process highest z_order first so higher-priority decals claim clean pixels first
+    ordered = sorted(layers, key=lambda d: (-int(d.get("z_order", 10)), str(d.get("id", ""))))
+    claimed = np.zeros(ref_shape, dtype=np.float32)
+    iso_map = {}
+    stats = {}
+
+    for item in ordered:
+        lid = item["id"]
+        zone = str(item.get("zone", "")).lower()
+        raw_m = np.clip(item["mask"].astype(np.float32), 0.0, 1.0)
+        raw_px = int((raw_m > 0.15).sum())
+
+        guard = not_wheel * not_mech
+        if not item.get("allow_uv_conflict", False):
+            guard = guard * not_conflict
+        if zone in left_zones and rfull_dil is not None:
+            guard = guard * (1.0 - rfull_dil)
+        elif zone in right_zones and lfull_dil is not None:
+            guard = guard * (1.0 - lfull_dil)
+
+        m_clean = np.clip(raw_m * guard * (1.0 - claimed), 0.0, 1.0)
+        m_clean = cv2.GaussianBlur(m_clean, (3, 3), 0)
+        iso_px = int((m_clean > 0.15).sum())
+
+        claimed = np.clip(claimed + m_clean, 0.0, 1.0)
+        iso_map[lid] = m_clean
+        retained_pct = round(100.0 * iso_px / max(1, raw_px), 1)
+        stats[lid] = {
+            "zone": zone,
+            "raw_px": raw_px,
+            "isolated_px": iso_px,
+            "retained_pct": retained_pct,
+            "warning": (
+                "ZERO_PIXELS_AFTER_ISOLATION" if iso_px == 0
+                else ("HIGH_LOSS_CHECK_OCCLUSION_OR_UV_CONFLICT" if retained_pct < 65.0 else None)
+            ),
+        }
+
+    return iso_map, claimed, stats
 
 
 def isolate_aircraft_projection_masks(
@@ -921,7 +1023,7 @@ def generate_ground_accessory_textures(
             col = np.array([0.16, 0.17, 0.19], dtype=np.float32)
             n_file = "acc_fabric_n.dds"
             sz = (512, 512)
-        elif any(k in kl for k in ("mg_browning", "mg_m240", "mg_l37", "smooth_barrel")):
+        elif any(k in kl for k in ("mg_", "smooth_barrel")):
             col = np.array([c / 255.0 for c in metal_rgb], dtype=np.float32) * 0.45
             n_file = "acc_gunmetal_n.dds"
             sz = (512, 512)
@@ -991,8 +1093,8 @@ def parse_template_blk(blk_path):
 
     store_kw = ("pylon", "drop_tank", "launcher", "adapter", "missile", "pod", "aim_", "aam", "agm_", "bomb", "rocket")
     detail_kw = ("aircraft_normal_detail", "aircraft_metal_detail", "aircraft_metal_scratch", "jet_flame")
-    acc_kw = ("bag_", "bag_roll", "water_barrel", "gas_jerrycan", "ammo_box", "mg_browning", "mg_m240", "mg_l37",
-              "mg_mount", "phys_track", "attch_", "smooth_barrel")
+    acc_kw = ("bag_", "bag_roll", "water_barrel", "gas_jerrycan", "ammo_box", "mg_",
+              "phys_track", "_track", "attch_", "smooth_barrel")
     alpha_kw = ("net_", "optic_glass", "glass")
     camo_kw = ("_camo_",)
 

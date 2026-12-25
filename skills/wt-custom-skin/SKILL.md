@@ -66,53 +66,59 @@ python ./scripts/wt_env.py --doctor
      - **8 Livery Styles**: `itasha_clean`, `astral_elegance`, `cyber_mecha`, `racing_livery`, `splinter_camo`, `historical_realistic`, `stealth_blackgold`, `bare_metal_ace`.
      - **12 PBR Surface Finishes**: `gloss_porcelain`, `gloss_metallic`, `candy_clearcoat`, `ceramic_pastel`, `air_itasha_silk` (空战丝缎痛机), `air_stealth_ram` (五代机吸波隐身), `anodized_titanium`, `bare_aluminum`, `tactical_satin`, `carbon_stealth`, `weathered_matte`, `desert_dusty`.
 
-## Step 2: Single-Command Unpack, 3D Diagnostic & Pre-Bake
+## Step 2: Single-Command Unpack, 3D Safe-Zone & UV-Conflict Pre-Bake
 
-Run [prep_wt_vehicle.py](./scripts/prep_wt_vehicle.py) to unpack LOD 0 glTF + raw textures, auto-parse `UserSkins/template_<unit>/<unit>.blk` if present (handling both `replace_tex` and `set_tex` blocks, exact `_c`/`_a` suffix, multi-addon armor `*_add`/`*_trophy`/`*_sep*`, national camo-tile fallback, ground accessories, alpha-sensitive `net_*`/`optic_glass*`, and aircraft pylon/drop-tank slots), group **all** material slots, render a vehicle-type-specific 4-view reference sheet, measure UV mirror overlap, auto-cluster wheel axles + pre-bake native-aspect 4K/2K 3D AO & edge bevels for body/turret/gun/addons (ground) or pre-bake 6 aircraft zone masks + `air_mech_protect.png` (air), and emit `vehicle_profile.json`:
+Run [prep_wt_vehicle.py](./scripts/prep_wt_vehicle.py) to unpack LOD 0 glTF + raw textures (supports `--grp` and nation-prefix fallback), auto-parse `UserSkins/template_<unit>/<unit>.blk` if present, group **all** material slots, render a vehicle-type-specific 4-view reference sheet, compute **exact multi-part UV conflict masks** (`body_uv_conflict.png` / `turret_uv_conflict.png` catching mirrored AND same-side shared/repeated UV islands), run **BVHTree raycast geometry solving (`safe_zones`)** to calculate exact unoccluded flat `safe_rect` and maximum inscribed `safe_circle` (`center_u, center_v, max_radius`) for every ground & air zone (`engine_deck`, `turret_top`, `ufp`, `left_side`, `right_side`, `rear_hull`, `turret_left/right/rear`, `top_planform`, `top_wing_left/right`, `bottom_belly`, `tail_left/right`, `fuselage_left/right`), auto-cluster wheel axles, pre-bake 4K/2K Cycles GPU 3D AO & edge bevels, and emit `vehicle_profile.json`:
 ```powershell
 python ./scripts/prep_wt_vehicle.py --unit <unit_id> --model <model_name> --vehicle-type ground
-python ./scripts/prep_wt_vehicle.py --unit <unit_id> --model <model_name> --vehicle-type air [--template-dir <UserSkins/template_unit>]
+python ./scripts/prep_wt_vehicle.py --unit <unit_id> --model <model_name> --vehicle-type air [--template-dir <UserSkins/template_unit>] [--grp <path_to_grp>]
 ```
 *(Add `--skip-unpack` or `--skip-ao` for fast re-runs.)*
 
-## Step 3: Author High-Resolution Artwork Panels
+## Step 3 & Step 4: Declarative `skin_spec.json` + Unified Cycles GPU 3D Baker (DO NOT Hand-Code Blender Shaders)
 
-- Preserve native artwork aspect ratios (no stretching) and blend edges via `wt_skin_toolkit.radial_soft_mask()`.
-- Inspect `raw_4view.png` from Step 2 to keep faces and typography clear of grilles (`net_*`), external AC/storage boxes, and sharp hull bevels.
-- Apply unified shadow/highlight color grading across multi-face panels anchored to the `*_blueprint.json` palette so all sides share one cohesive atmosphere.
+**CRITICAL (Especially for DeepSeek & Multi-Turn Refinements)**: Do NOT write ad-hoc 300-line Blender ShaderNode or OpenCV compositing scripts from scratch for standard vehicles. Always use the deterministic declarative engine ([bake_wt_skin.py](./scripts/bake_wt_skin.py) + [compose_wt_skin.py](./scripts/compose_wt_skin.py)) driven by a persistent `skin_spec.json`:
 
-## Step 4: Pixel-Exact Blender Cycles GPU 3D Baking
-
-Use `dsh-blender` MCP (`blender_run(action="submit", kind="headless", engine="CYCLES", gpu=true)`) or headless `blender -b`:
-- Load colors directly via `wt_skin_toolkit.load_design_blueprint("<blueprint.json>")` so main armor, secondary split panels, dark frame, accent stripes, and 4-layer radial wheel/hub colors match the approved concept board 1:1.
-- Always use `ShaderNodeNewGeometry.Position` / `Normal` (never Vertex Colors) for crisp 4K panel splits, geometric stripes, splinter camo polygons, turret astrolabe rings, and radial 3D wheel/hub rings (`r_min` from `detected_wheels` in `vehicle_profile.json`).
-- Set `scene.view_settings.view_transform = 'Standard'` during color baking.
-- Bake 3-channel physical masks (`body_phys_msk.png`: `R`=matte rubber/fabric, `G`=forged metal hub, `B`=mirror chrome rings/trim).
-- See [blender_3d_pitfalls.md](./references/blender_3d_pitfalls.md) for all Blender & GPU gotchas.
-
-## Step 5: Multi-Zone PBR Synthesis & 6-View Preview (Before Game Deployment)
-
-Import [wt_skin_toolkit.py](./scripts/wt_skin_toolkit.py) in your compose script:
-1. Isolate UVs:
-   - Ground: `isolate_projection_masks()` (mirrors + wheel/hub bleed).
-   - Aircraft: `isolate_aircraft_projection_masks()` (6 zones: Top Planform, Bottom Belly, Left/Right Tails, Left/Right Fuselage + mechanical bay/nozzle protection `air_mech_protect.png`), preserve aviation seams via pure normal-map seams or `extract_aircraft_panel_lines()`, and blend native `raw_c` back inside `air_mech_protect.png`.
-2. Super-resolve textures matching each slot's native aspect ratio (Ground: Body `4096²`, Turret `4096²` for 1:1 MBTs or `4096×2048` for 2:1 vehicles, Gun & Addons `2048²`/`2048×1024`; Aircraft: Airframe `4096²` or `8192²`) and composite 3D AO + micro-rivets + edge bevels via `apply_3d_ao_and_edge(..., preset=bp["pbr_calibrated"])`.
-3. Save final preview PNGs to workspace `final_png/` and run [render_wt_6view.py](./scripts/render_wt_6view.py) inside Blender GPU (`--gloss` for polished/metallic skins):
+1. Initialize a starter `skin_spec.json` pre-populated with all detected `safe_zones` (`safe_rect` and `safe_circle` metrics):
    ```powershell
-   blender -b --python ./scripts/render_wt_6view.py -- --profile <vehicle_profile.json> --final-dir <final_png_dir> --out-dir <render_dir> --out-blend <inspect.blend> --gloss
+   python ./scripts/bake_wt_skin.py --init-spec --profile <vehicle_profile.json> --blueprint <design_blueprint.json> --skin-name <skin_name> --out skin_spec.json
    ```
-4. Inspect the rendered `3×2` contact sheet and close-up angles with `read_file` to fix any defects (zero white bleed on tire lugs, zero wheel/hub UV bleed, zero leading-edge bleed, zero mirrored text).
-5. Present the Stage C **6-View Preview + Refinement Menu** to the user **without writing to `UserSkins` yet** (unless the user explicitly requested direct deployment).
+2. Edit ONLY the `"decals"` array (and optional `"palette_override"` / `"base_coat"`) in `skin_spec.json`:
+   - Each decal specifies: `"id"`, `"zone"` (e.g. `engine_deck`, `turret_top`, `ufp`, `left_side`, `right_side`, `rear_hull`, `top_planform`, `tail_left`), `"image"`, `"shape"` (`soft_rect` | `portrait` | `full_rect` | `circle` | `ring`), `"placement"` (`safe_rect` | `safe_circle` | `valid_bbox` | `manual`), `"scale"`, `"offset": [du, dv]`, `"rotation_deg"`, `"feather"`, `"z_order"`.
+   - **Circular emblems / rings (`shape: "circle"` or `"ring"`, `placement: "safe_circle"`)**: Automatically placed at the exact unoccluded `safe_circle.center` inside `safe_circle.max_radius * scale` with 1:1 aspect ratio, 6% guard padding, and depth-slab gating — mathematically guaranteed **zero hatch/projection notches**!
+   - **Multi-turn user refinements**: Modify ONLY the specific JSON fields in `skin_spec.json` (e.g. adjust `scale`, `offset`, `zone`, `pbr_preset`, `palette_override`) and re-run `bake_wt_skin.py` + `compose_wt_skin.py` — never rewrite custom scripts from scratch.
+3. Run the unified Cycles GPU 3D baker (enforces `extension='CLIP'`, strict normal + 3D depth-slab gating, exact right-handed tangent frames `T_u × T_v = N_proj`, native aspect-ratio preservation, and automatic 3D radial cylindrical wheel/hub baking from `detected_wheels`):
+   ```powershell
+   python ./scripts/bake_wt_skin.py --spec skin_spec.json
+   ```
+- See [blender_3d_pitfalls.md](./references/blender_3d_pitfalls.md) for custom/advanced Blender GPU details.
+
+## Step 5: Deterministic Multi-Zone UV-Isolated Composite, Auto-QC & 6-View Preview (Before Game Deployment)
+
+Run [compose_wt_skin.py](./scripts/compose_wt_skin.py) **without `--deploy`** first (add `--closeup auto --ruler` whenever inspecting fine details like turret emblems or engine decks):
+```powershell
+python ./scripts/compose_wt_skin.py --spec skin_spec.json --render-preview [--closeup auto --ruler]
+```
+What this enforces automatically:
+1. Isolates every decal layer via `wt_skin_toolkit.isolate_decal_layers()` — automatically masking out `body_uv_conflict.png` / `turret_uv_conflict.png` (eliminates radiator grille / mudguard / shared-UV tearing), left/right mirrors, ground wheels/hubs, aircraft mechanical bays/nozzles, and enforcing `z_order` priority.
+2. Composites 3D Cycles AO + micro-rivets (ground) or pure normal-map aviation seams (`pure_normal=True`, zero stock decal ghosting on aircraft) + edge bevel highlights via `apply_3d_ao_and_edge(..., preset=bp["pbr_calibrated"])`.
+3. **Runs Automatic 3D Quantitative Integrity QC ([qc_wt_skin.py](./scripts/qc_wt_skin.py)) -> `qc_report.json`**:
+   - Raycasts every decal against the full 3D mesh (`BVHTree`) AND final isolated UV masks to measure true 3D `visible_completeness_pct`, 36-sector `circle_roundness_pct`, exact `occluders` (turret/hatch/`net_*`/`mg_*`), directional `notch_direction`, fragmentation, and generates exact numeric `suggested_spec_patch` (`offset`, `scale`) for `skin_spec.json`.
+   - **Mandatory Self-Repair Loop (Critical for DeepSeek / text-only models)**: If `qc_report.json` reports `status="fail"` (e.g., `CIRCLE_NOTCH_DETECTED`, `OCCLUDED_BY_OTHER_PART`, `CLIPPED_OFF_ARMOR_EDGE`), apply `suggested_spec_patch` in `skin_spec.json` and re-run `bake_wt_skin.py` + `compose_wt_skin.py` before presenting the preview!
+4. Writes final preview PNGs ONLY to workspace `final_png/` and renders the `3×2` 6-view preview (plus optional orthographic `closeup_<zone>_ruler.png` metric grid views) via [render_wt_6view.py](./scripts/render_wt_6view.py) — **without touching `UserSkins`**.
+5. Inspect the 6-view contact sheet (and closeups if rendered) + `qc_report.json`, then present the Stage C **6-View Preview + Refinement Menu** to the user.
 
 ## Step 6: Confirmed DX9 Deployment to `UserSkins` & Hot-Reload
 
-Once the user confirms satisfaction with the 6-view preview (or requests immediate export):
-1. Reconstruct `_n.dds` from unpacked `*_n_normal.png` via `build_normal_dds_from_preset(..., preset=bp["pbr_calibrated"], mech_preserve_mask=...)`.
-2. Coordinate secondary/external textures:
-   - Ground: `generate_ground_accessory_textures()` + national camo-tile fallback (`us_camo_olive*` etc.), while protecting `net_*` / `optic_glass*` cutouts (`alpha_mask=...`).
-   - Aircraft: `generate_aircraft_store_textures()` + `clean_air_detail=True` in `write_skin_blk()`.
-3. Export ONLY clean `.dds` (128-byte classic DX9 `A8R8G8B8`) and `.blk` files into `UserSkins/<skin_folder>/` — **never copy preview PNGs or concept boards into `UserSkins`**.
-4. Remind the user to select the skin in War Thunder's hangar and press `Alt + F9` to hot-reload (and that any future tweaks can still be done anytime via chat).
+Once the user confirms satisfaction with the 6-view preview (or requests immediate export), run the exact same command with `--deploy`:
+```powershell
+python ./scripts/compose_wt_skin.py --spec skin_spec.json --deploy
+```
+This automatically:
+1. Reconstructs multi-zone `_n.dds` from unpacked `*_n_normal.png` via `build_normal_dds_from_preset()`.
+2. Coordinates ground accessories + national camo-tile fallback (while skipping `net_*` / `optic_glass*` cutouts) OR aircraft pylons/drop-tanks + `clean_air_detail=True`.
+3. Exports ONLY clean 128-byte classic DX9 `A8R8G8B8` `.dds` and `.blk` files into `UserSkins/<skin_name>/` (with automatic stray-PNG guard).
+4. Remind the user to select the skin in War Thunder's hangar and press `Alt + F9` to hot-reload (and that any future tweaks only need editing `skin_spec.json`).
 - Ground format & 12-preset reference: [wt_dds_pbr_spec.md](./references/wt_dds_pbr_spec.md)
 - Aircraft/Helicopter empirically calibrated guide: [aircraft_dds_spec.md](./references/aircraft_dds_spec.md)
 - *(Optional advanced visual tool for users who want interactive drag-and-drop slot planning or a live PBR shader simulator: [resources/handbook.html](./resources/handbook.html).)*

@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 from PIL import Image, ImageDraw
 
 
@@ -41,6 +41,9 @@ def main():
     ap.add_argument("--samples", type=int, default=48)
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--closeup", default=None, help="Comma-separated safe_zone names (e.g. engine_deck,turret_top) or 'all' for high-res ortho closeups")
+    ap.add_argument("--ruler", action="store_true", help="Overlay metric coordinate grid (meters) & safe_rect/safe_circle outlines on closeups")
+    ap.add_argument("--closeup-size", type=int, default=1024, help="Square pixel resolution for ortho closeup renders")
     args = ap.parse_args(argv)
 
     prof = json.loads(Path(args.profile).read_text(encoding="utf-8"))
@@ -279,6 +282,118 @@ def main():
     grid_path = out_dir / f"{prof['unit_id']}_6view.png"
     grid.save(grid_path)
     print("RENDER_6VIEW_DONE:", grid_path)
+
+    # Optional P2 Orthographic Zone Closeups + Metric Coordinate Ruler Grid
+    if args.closeup:
+        safe_zones = prof.get("safe_zones") or {}
+        req = [z.strip() for z in args.closeup.split(",") if z.strip()]
+        if req == ["all"]:
+            req = list(safe_zones.keys())
+
+        c_res = int(args.closeup_size)
+        scene.render.resolution_x = c_res
+        scene.render.resolution_y = c_res
+        cam.data.type = 'ORTHO'
+        corners = [
+            Vector((x, y, z))
+            for x in (prof["bbox"]["min"][0], prof["bbox"]["max"][0])
+            for y in (prof["bbox"]["min"][1], prof["bbox"]["max"][1])
+            for z in (prof["bbox"]["min"][2], prof["bbox"]["max"][2])
+        ]
+
+        def _draw_metric_ruler(img_path, out_ruler_path, zname, zi, cu, cv, span_m):
+            im = Image.open(img_path).convert("RGBA")
+            ov = Image.new("RGBA", im.size, (0, 0, 0, 0))
+            dr = ImageDraw.Draw(ov)
+            S = im.size[0]
+            u_min_v, u_max_v = cu - span_m * 0.5, cu + span_m * 0.5
+            v_min_v, v_max_v = cv - span_m * 0.5, cv + span_m * 0.5
+
+            def to_px(u_m, v_m):
+                px = (u_m - u_min_v) / span_m * S
+                py = (v_max_v - v_m) / span_m * S
+                return px, py
+
+            # Metric grid lines (0.25m minor, 0.5m major)
+            step = 0.25 if span_m <= 4.5 else (0.5 if span_m <= 10.0 else 1.0)
+            import math
+            u_start = math.floor(u_min_v / step) * step
+            u_cur = u_start
+            while u_cur <= u_max_v + 1e-6:
+                px, _ = to_px(u_cur, cv)
+                is_maj = abs((u_cur / (step * 2.0)) - round(u_cur / (step * 2.0))) < 0.05
+                col = (255, 255, 255, 115) if is_maj else (255, 255, 255, 48)
+                dr.line([(px, 0), (px, S)], fill=col, width=1)
+                if is_maj and 28 <= px <= S - 48:
+                    dr.rectangle([px + 2, S - 24, px + 54, S - 6], fill=(12, 18, 28, 175))
+                    dr.text((px + 5, S - 21), f"{u_cur:+.1f}m", fill=(230, 245, 255, 240))
+                u_cur += step
+
+            v_start = math.floor(v_min_v / step) * step
+            v_cur = v_start
+            while v_cur <= v_max_v + 1e-6:
+                _, py = to_px(cu, v_cur)
+                is_maj = abs((v_cur / (step * 2.0)) - round(v_cur / (step * 2.0))) < 0.05
+                col = (255, 255, 255, 115) if is_maj else (255, 255, 255, 48)
+                dr.line([(0, py), (S, py)], fill=col, width=1)
+                if is_maj and 36 <= py <= S - 36:
+                    dr.rectangle([6, py - 14, 60, py + 4], fill=(12, 18, 28, 175))
+                    dr.text((10, py - 11), f"{v_cur:+.1f}m", fill=(230, 245, 255, 240))
+                v_cur += step
+
+            # Overlay safe_rect (cyan) & safe_circle (magenta)
+            sr = zi.get("safe_rect")
+            if sr:
+                x0, y1 = to_px(sr["u_min"], sr["v_min"])
+                x1, y0 = to_px(sr["u_max"], sr["v_max"])
+                dr.rectangle([x0, y0, x1, y1], outline=(0, 235, 255, 220), width=3)
+            sc = zi.get("safe_circle")
+            if sc:
+                cx_p, cy_p = to_px(sc["center_u"], sc["center_v"])
+                r_p = sc["max_radius"] / span_m * S
+                dr.ellipse([cx_p - r_p, cy_p - r_p, cx_p + r_p, cy_p + r_p], outline=(255, 72, 178, 235), width=3)
+                dr.line([(cx_p - 8, cy_p), (cx_p + 8, cy_p)], fill=(255, 72, 178, 235), width=2)
+                dr.line([(cx_p, cy_p - 8), (cx_p, cy_p + 8)], fill=(255, 72, 178, 235), width=2)
+
+            # Header legend banner
+            dr.rectangle([0, 0, S, 34], fill=(12, 18, 28, 200))
+            legend = f"CLOSEUP [{zname}]  Ortho Span={span_m:.2f}m  |  Cyan=safe_rect  Magenta=safe_circle  |  Horizontal=U  Vertical=V"
+            dr.text((14, 10), legend, fill=(235, 245, 255, 255))
+
+            Image.alpha_composite(im, ov).convert("RGB").save(str(out_ruler_path))
+
+        for zname in req:
+            zi = safe_zones.get(zname)
+            if not zi:
+                print(f"WARN: Closeup zone '{zname}' not in safe_zones; skipping.")
+                continue
+            tu = Vector(zi["frame"]["t_u"]).normalized()
+            tv = Vector(zi["frame"]["t_v"]).normalized()
+            np_v = Vector(zi["frame"]["n_proj"]).normalized()
+            vb = zi["valid_bbox"]
+            cu = 0.5 * (float(vb["u_min"]) + float(vb["u_max"]))
+            cv = 0.5 * (float(vb["v_min"]) + float(vb["v_max"]))
+            span_m = max(0.8, max(float(vb["width"]), float(vb["height"])) * 1.22)
+            n_max = max(c.dot(np_v) for c in corners) + span_m * 1.2 + 2.0
+
+            # Exact right-handed ortho camera matrix (columns: +X=T_u, +Y=T_v, +Z=N_proj)
+            rot_m = Matrix((
+                (tu.x, tv.x, np_v.x),
+                (tu.y, tv.y, np_v.y),
+                (tu.z, tv.z, np_v.z),
+            ))
+            cam.location = tu * cu + tv * cv + np_v * n_max
+            cam.rotation_euler = rot_m.to_euler()
+            cam.data.ortho_scale = span_m
+
+            c_path = out_dir / f"closeup_{zname}.png"
+            scene.render.filepath = str(c_path)
+            bpy.ops.render.render(write_still=True)
+            print(f"RENDER_CLOSEUP_DONE: {c_path}")
+            if args.ruler:
+                r_path = out_dir / f"closeup_{zname}_ruler.png"
+                _draw_metric_ruler(c_path, r_path, zname, zi, cu, cv, span_m)
+                print(f"RENDER_CLOSEUP_RULER_DONE: {r_path}")
 
 
 if __name__ == "__main__":

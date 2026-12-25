@@ -1,8 +1,8 @@
 {
   "name": "wt-custom-skin",
   "displayName": "War Thunder 3D Custom Skin",
-  "version": "1.5.0",
-  "description": "End-to-end 3D precision pipeline for War Thunder ground and air UserSkins with guided 3-stage player UX (preview before deploy), multi-image palette anchoring & conflict protection, 8 livery styles x 12 PBR presets, modern multi-addon MBT & aircraft support, Blender Cycles GPU baking, and DX9 A8R8G8B8 export.",
+  "version": "1.6.0",
+  "description": "End-to-end 3D precision pipeline for War Thunder ground and air UserSkins with declarative skin_spec.json baking/compositing engine (LLM-safe for DeepSeek & multi-turn edits), BVHTree safe-zone & inscribed-circle solver, multi-part UV-conflict isolation, guided 3-stage UX (preview before deploy), multi-image palette anchoring, 8 livery styles x 12 PBR presets, and classic DX9 A8R8G8B8 export.",
   "author": "Yuzu-offici",
   "repository": "https://github.com/Yuzu-offici/wt-custom-skin",
   "homepage": "https://github.com/Yuzu-offici/wt-custom-skin",

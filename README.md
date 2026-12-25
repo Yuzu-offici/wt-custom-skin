@@ -22,7 +22,8 @@ An open-source [Antigravity](https://antigravity.google) plugin that turns War T
 ## Key Features
 
 - **Zero-Hardcode Environment Discovery (`wt_env.py`)**: Automatically locates Steam `libraryfolders.vdf` / War Thunder, Blender 4.x (+ bundled Python), and `wt-unpack`, with a built-in `--doctor` diagnostic command.
-- **Single-Command 3D Preprocessing (`prep_wt_vehicle.py`)**: Unpacks LOD 0 glTF + raw textures (with progressive prefix fallback for aircraft `.grp`), auto-parses official `template_<unit>/<unit>.blk` (`replace_tex` + `set_tex`), maps all cross-slot textures including modern MBT multi-addon armor (`*_add`, `*_trophy`, `*_sep*`, `*_blade`), accessories & alpha-sensitive `net_*`/`optic_glass*` slots (ground) or excluding canopy glass/cockpit/flame (air), measures UV mirror overlap, auto-clusters ground wheel axles + pre-bakes native-aspect 4K/2K Cycles 3D AO & edge bevels (including 1:1 4K Western MBT turrets and addon armor) OR pre-bakes 6 aircraft zone masks + mechanical bay/nozzle protection (`air_mech_protect.png`), and outputs `vehicle_profile.json`.
+- **Single-Command 3D Preprocessing, Safe-Zone Solver & UV-Conflict Detection (`prep_wt_vehicle.py`)**: Unpacks LOD 0 glTF + raw textures (with `--grp` and nation-prefix fallback), auto-parses official `template_<unit>/<unit>.blk` (`replace_tex` + `set_tex`), maps all cross-slot textures (including modern MBT multi-addon armor `*_add`/`*_trophy`/`*_sep*`/`*_blade`, accessories, `net_*`/`optic_glass*`), computes **exact multi-part UV conflict masks** (`body_uv_conflict.png` / `turret_uv_conflict.png` isolating both mirrored AND same-side shared/repeated UV islands), runs **BVHTree raycast `safe_zones` solving** to compute exact unoccluded flat `safe_rect` & maximum inscribed `safe_circle` for every ground & air zone, auto-clusters ground wheel axles, pre-bakes native-aspect 4K/2K Cycles 3D AO & edge bevels, and outputs `vehicle_profile.json`.
+- **Declarative 3D Baking, Compositing & Auto-QC Engine (`bake_wt_skin.py` + `compose_wt_skin.py` + `qc_wt_skin.py`)**: Drives all 3D projection baking, 1:1 circular medallions (`safe_circle`, zero hatch/box notches), aspect-locked decals (`safe_rect`), radial wheel/hub baking, UV-conflict isolation, PBR `_n.dds` synthesis, **automatic 3D `BVHTree` graphic-integrity & 36-sector circle-notch Auto-QC (`qc_report.json` with exact `suggested_spec_patch`)**, 6-view + orthographic `--closeup --ruler` metric grid preview rendering, and DX9 deployment from a single human- and LLM-friendly `skin_spec.json` — dramatically improving precision and multi-turn edit reliability across all models (including DeepSeek).
 - **Declarative Multi-Style & PBR Engine (`wt_skin_toolkit.py`)**:
   - **8 Livery Composition Styles × 12 PBR Surface Presets (96 free combinations)**, including 2 empirically calibrated aircraft presets (`air_itasha_silk`, `air_stealth_ram`);
   - **Modern MBT Ground Enhancements**: multi-addon armor & native-aspect baking, coordinated accessories (`generate_ground_accessory_textures()` for canvas bags, ammo boxes, jerrycans, MGs, tracks) + national camo-tile fallback (`us_camo_olive*` etc.), `alpha_mask` cutout preservation for `net_*` / `optic_glass*`, and `set_tex` + `replace_tex` + `camo_skin_tex` dual-block BLK writer;
@@ -96,9 +97,13 @@ python .\skills\wt-custom-skin\scripts\make_concept_board.py --ref reference.jpg
 python .\skills\wt-custom-skin\scripts\wt_skin_toolkit.py --list-styles
 python .\skills\wt-custom-skin\scripts\make_concept_board.py --ref reference.jpg --style racing_livery --pbr-preset candy_clearcoat --out concept_board.png
 
-# 4. After baking & compositing via wt_skin_toolkit.py, run 6-view GPU QA render
-blender -b --python .\skills\wt-custom-skin\scripts\render_wt_6view.py -- `
-  --profile vehicle_profile.json --final-dir final_png --out-dir renders_6view --out-blend preview.blend --gloss
+# 4. Initialize declarative skin_spec.json (auto-filled with safe_zones), bake, run Auto-QC & render 6-view + ruler closeups
+python .\skills\wt-custom-skin\scripts\bake_wt_skin.py --init-spec --profile vehicle_profile.json --blueprint design_blueprint.json --out skin_spec.json
+python .\skills\wt-custom-skin\scripts\bake_wt_skin.py --spec skin_spec.json
+python .\skills\wt-custom-skin\scripts\compose_wt_skin.py --spec skin_spec.json --render-preview --closeup auto --ruler
+
+# 5. After confirming the 6-view preview, deploy clean DX9 .dds & .blk into UserSkins
+python .\skills\wt-custom-skin\scripts\compose_wt_skin.py --spec skin_spec.json --deploy
 ```
 
 In War Thunder's hangar, select your generated folder under **UserSkins** and press **`Alt + F9`** to hot-reload.
@@ -132,6 +137,9 @@ wt-custom-skin/
             ├── wt_env.py
             ├── analyze_ref_style.py
             ├── prep_wt_vehicle.py
+            ├── bake_wt_skin.py
+            ├── compose_wt_skin.py
+            ├── qc_wt_skin.py
             ├── wt_skin_toolkit.py
             ├── render_wt_6view.py
             └── make_concept_board.py

@@ -33,12 +33,15 @@ def _find_grp_archive(game_dir, unit_id, vehicle_type):
     content_dir = os.path.join(game_dir, "content")
     folders = ["tanks"] if vehicle_type == "ground" else ["aircrafts", "heliaircrafts"]
     # Build progressive fallback tokens: e.g. saab_jas39c_thailand -> saab_jas39c -> saab_jas39
+    # Also handle nation-prefixed archives (e.g. mirage_2000_5ei -> fr_mirage.grp)
     parts = unit_id.split("_")
     stems = [unit_id]
     for k in range(len(parts) - 1, 0, -1):
         cand = "_".join(parts[:k])
         if len(cand) >= 3 and cand not in stems:
             stems.append(cand)
+    if len(parts) >= 2 and len(parts[0]) >= 4 and parts[0] not in stems:
+        stems.append(parts[0])
 
     for folder in folders:
         for stem in stems:
@@ -112,9 +115,9 @@ def _run_outer(args):
     if not args.skip_unpack:
         if not wt_unpack or not os.path.isfile(wt_unpack):
             raise SystemExit("ERROR: wt-unpack binary not found. Pass --wt-unpack-exe or --skip-unpack.")
-        grp_path = _find_grp_archive(game_dir, unit_id, args.vehicle_type)
+        grp_path = args.grp if (args.grp and os.path.isfile(args.grp)) else _find_grp_archive(game_dir, unit_id, args.vehicle_type)
         if not grp_path:
-            raise SystemExit(f"ERROR: No .grp archive matching '{unit_id}' found under {game_dir}\\content")
+            raise SystemExit(f"ERROR: No .grp archive matching '{unit_id}' found under {game_dir}\\content (use --grp to specify manually)")
         print(f"UNPACKING: {grp_path} -> model='{model_name}'")
         cmd = [wt_unpack, "model", "--game", game_dir, "--lod", str(args.lod), "-o", str(model_dir), grp_path, model_name]
         res = subprocess.run(cmd, check=False)
@@ -163,7 +166,59 @@ def _run_blender_inner(args):
     import bmesh
     import numpy as np
     from mathutils import Vector
-    from PIL import Image
+    from mathutils.bvhtree import BVHTree
+    from PIL import Image, ImageDraw, ImageFilter
+    try:
+        import cv2
+    except ImportError:
+        cv2 = None
+
+    def _bin_erode(arr_u8, k=3):
+        if cv2 is not None:
+            return cv2.erode(arr_u8, np.ones((k, k), np.uint8))
+        im = Image.fromarray((arr_u8 > 0).astype(np.uint8) * 255, 'L').filter(ImageFilter.MinFilter(k))
+        return (np.array(im) > 127).astype(np.uint8)
+
+    def _bin_dilate(arr_u8, k=5):
+        if cv2 is not None:
+            return cv2.dilate(arr_u8, np.ones((k, k), np.uint8))
+        im = Image.fromarray((arr_u8 > 0).astype(np.uint8) * 255, 'L').filter(ImageFilter.MaxFilter(k))
+        return (np.array(im) > 127).astype(np.uint8)
+
+    def _bin_dist_transform(arr_u8):
+        if cv2 is not None:
+            return cv2.distanceTransform(arr_u8, cv2.DIST_L2, 5)
+        h, w = arr_u8.shape
+        padded = np.pad(arr_u8 > 0, 1, mode='constant', constant_values=False)
+        # Boundary zero pixels adjacent to interior
+        ys_in, xs_in = np.where(arr_u8 > 0)
+        if len(ys_in) == 0:
+            return np.zeros((h, w), dtype=np.float32)
+        nbr_in = (
+            padded[1:-1, :-2] | padded[1:-1, 2:] |
+            padded[:-2, 1:-1] | padded[2:, 1:-1]
+        )
+        zero_border = (~(arr_u8 > 0)) & nbr_in
+        ys_b, xs_b = np.where(zero_border)
+        # Include outer frame border
+        b_pts = list(zip(ys_b.tolist(), xs_b.tolist()))
+        for r in range(h):
+            if arr_u8[r, 0]: b_pts.append((r, -1))
+            if arr_u8[r, w - 1]: b_pts.append((r, w))
+        for c in range(w):
+            if arr_u8[0, c]: b_pts.append((-1, c))
+            if arr_u8[h - 1, c]: b_pts.append((h, c))
+        if not b_pts:
+            return np.ones((h, w), dtype=np.float32)
+        bp = np.array(b_pts, dtype=np.float32)
+        ip = np.stack([ys_in, xs_in], axis=1).astype(np.float32)
+        dt = np.zeros((h, w), dtype=np.float32)
+        chunk = 1024
+        for s in range(0, len(ip), chunk):
+            diff = ip[s:s + chunk, None, :] - bp[None, :, :]
+            d2 = (diff * diff).sum(axis=2).min(axis=1)
+            dt[ys_in[s:s + chunk], xs_in[s:s + chunk]] = np.sqrt(d2)
+        return dt
 
     gltf_path = args.gltf
     out_dir = Path(args.out_dir)
@@ -326,8 +381,8 @@ def _run_blender_inner(args):
         gun_key, gun_slots = _find_ground_group(["gun", "cannon"])
 
         primary_keys = {body_key, turret_key, gun_key}
-        acc_kw = ("bag_", "bag_roll", "water_barrel", "gas_jerrycan", "ammo_box", "mg_browning", "mg_m240",
-                  "mg_l37", "mg_mount", "phys_track", "attch_", "smooth_barrel")
+        acc_kw = ("bag_", "bag_roll", "water_barrel", "gas_jerrycan", "ammo_box", "mg_",
+                  "phys_track", "_track", "attch_", "smooth_barrel")
         alpha_kw = ("net_", "optic_glass", "glass")
         for k, slots in slot_groups.items():
             if k in primary_keys or k == "untextured":
@@ -527,8 +582,430 @@ def _run_blender_inner(args):
             "overlap_pct": round(100.0 * ov / max(1, min(int(a.sum()), int(b.sum()))), 2),
         }
 
+    def _compute_uv_conflict_mask(slot_set, out_png, grid_size=1024, xz_thresh=0.32, min_tri_area=0.0005):
+        """
+        Exact UV-space multi-part reuse / conflict detector.
+        Flags UV islands reused by spatially separated parts along X/Z (roadwheels, repeated ERA bricks,
+        radiator louvers, mudguards, multi-copy fittings) while intentionally ignoring:
+          - thin armor plate backfaces (same X/Z, opposite normal, ~1cm apart)
+          - left/right mirror pairs (handled selectively by body_lfull/body_rfull)
+          - tiny <2cm bolts/screws (tri.area < min_tri_area) that borrow main hull UV color
+        """
+        mesh = main_obj.data
+        mesh.calc_loop_triangles()
+        uv_layer = mesh.uv_layers.active
+        if not uv_layer or not slot_set:
+            return None, None
+
+        uv_data = uv_layer.data
+        G = grid_size
+
+        inf = 1e9
+        min_xz = np.full((G, G, 2), inf, dtype=np.float32)
+        max_xz = np.full((G, G, 2), -inf, dtype=np.float32)
+        covered = np.zeros((G, G), dtype=np.bool_)
+
+        small_px, small_py = [], []
+        small_xz = []
+        large_tris = []
+
+        for tri in mesh.loop_triangles:
+            if tri.material_index not in slot_set:
+                continue
+            if tri.area < min_tri_area:
+                continue
+            li0, li1, li2 = tri.loops
+            uv0 = uv_data[li0].uv
+            uv1 = uv_data[li1].uv
+            uv2 = uv_data[li2].uv
+            u0, v0 = uv0.x % 1.0, uv0.y % 1.0
+            u1, v1 = uv1.x % 1.0, uv1.y % 1.0
+            u2, v2 = uv2.x % 1.0, uv2.y % 1.0
+
+            x0, y0 = u0 * (G - 1), (1.0 - v0) * (G - 1)
+            x1, y1 = u1 * (G - 1), (1.0 - v1) * (G - 1)
+            x2, y2 = u2 * (G - 1), (1.0 - v2) * (G - 1)
+
+            c_w = mw @ tri.center
+            cxz = (c_w.x, c_w.z)
+
+            du = max(x0, x1, x2) - min(x0, x1, x2)
+            dv = max(y0, y1, y2) - min(y0, y1, y2)
+            if du <= 2.5 and dv <= 2.5:
+                cx_px = int(round((x0 + x1 + x2) / 3.0))
+                cy_px = int(round((y0 + y1 + y2) / 3.0))
+                if 0 <= cx_px < G and 0 <= cy_px < G:
+                    small_px.append(cx_px)
+                    small_py.append(cy_px)
+                    small_xz.append(cxz)
+            else:
+                large_tris.append((x0, y0, x1, y1, x2, y2, cxz))
+
+        if small_px:
+            spx = np.array(small_px, dtype=np.int32)
+            spy = np.array(small_py, dtype=np.int32)
+            sxz = np.array(small_xz, dtype=np.float32)
+            covered[spy, spx] = True
+            for ch in range(2):
+                np.minimum.at(min_xz[:, :, ch], (spy, spx), sxz[:, ch])
+                np.maximum.at(max_xz[:, :, ch], (spy, spx), sxz[:, ch])
+
+        for x0, y0, x1, y1, x2, y2, cxz in large_tris:
+            mx_u = (x0 + x1 + x2) / 3.0
+            my_v = (y0 + y1 + y2) / 3.0
+            pts = np.array([
+                [int(round(mx_u + (x0 - mx_u) * 0.90)), int(round(my_v + (y0 - my_v) * 0.90))],
+                [int(round(mx_u + (x1 - mx_u) * 0.90)), int(round(my_v + (y1 - my_v) * 0.90))],
+                [int(round(mx_u + (x2 - mx_u) * 0.90)), int(round(my_v + (y2 - my_v) * 0.90))],
+            ], dtype=np.int32)
+            bx0 = max(0, int(pts[:, 0].min()))
+            bx1 = min(G - 1, int(pts[:, 0].max()))
+            by0 = max(0, int(pts[:, 1].min()))
+            by1 = min(G - 1, int(pts[:, 1].max()))
+            if bx1 < bx0 or by1 < by0:
+                continue
+            if (bx1 - bx0) > G * 0.75 or (by1 - by0) > G * 0.75:
+                continue
+            roi_h, roi_w = by1 - by0 + 1, bx1 - bx0 + 1
+            loc_pts = pts - np.array([[bx0, by0]], dtype=np.int32)
+            if cv2 is not None:
+                roi_mask = np.zeros((roi_h, roi_w), dtype=np.uint8)
+                cv2.fillConvexPoly(roi_mask, loc_pts, 1)
+            else:
+                rim = Image.new('L', (roi_w, roi_h), 0)
+                ImageDraw.Draw(rim).polygon([(int(p[0]), int(p[1])) for p in loc_pts], fill=1)
+                roi_mask = np.array(rim, dtype=np.uint8)
+            ys_l, xs_l = np.where(roi_mask > 0)
+            if len(ys_l) == 0:
+                continue
+            ys_g = ys_l + by0
+            xs_g = xs_l + bx0
+            covered[ys_g, xs_g] = True
+            for ch in range(2):
+                min_xz[ys_g, xs_g, ch] = np.minimum(min_xz[ys_g, xs_g, ch], cxz[ch])
+                max_xz[ys_g, xs_g, ch] = np.maximum(max_xz[ys_g, xs_g, ch], cxz[ch])
+
+        xz_span = np.zeros((G, G), dtype=np.float32)
+        dxz = max_xz[covered] - min_xz[covered]
+        xz_span[covered] = np.sqrt((dxz * dxz).sum(axis=1))
+
+        conflict = (covered & (xz_span > xz_thresh)).astype(np.uint8)
+        conflict = _bin_dilate(_bin_erode(conflict, 3), 3)
+        conflict_dil = _bin_dilate(conflict, 5)
+
+        Image.fromarray((conflict_dil * 255).astype(np.uint8), 'L').save(str(out_png))
+        cov_px = int(covered.sum())
+        conf_px = int(conflict.sum())
+        stats = {
+            "mask_path": str(out_png),
+            "grid_size": G,
+            "covered_px": cov_px,
+            "conflict_px": conf_px,
+            "conflict_pct": round(100.0 * conf_px / max(1, cov_px), 2),
+        }
+        return conflict_dil > 0, stats
+
+    def _largest_interior_rect(bin_u8, max_aspect=5.5):
+        """Exact O(H*W) largest usable axis-aligned rectangle inside a binary mask (avoids ultra-thin ribbons)."""
+        h, w = bin_u8.shape
+        heights = np.zeros(w, dtype=np.int32)
+        best_usable = (0, 0, 0, 0, 0)
+        best_any = (0, 0, 0, 0, 0)
+        for r in range(h):
+            row = bin_u8[r]
+            heights = np.where(row > 0, heights + 1, 0)
+            stack = []
+            for c in range(w + 1):
+                cur_h = int(heights[c]) if c < w else 0
+                start_c = c
+                while stack and stack[-1][1] > cur_h:
+                    sc, sh = stack.pop()
+                    sw = c - sc
+                    area = sh * sw
+                    if area > best_any[4]:
+                        best_any = (r - sh + 1, sc, r + 1, c, area)
+                    if sh >= 3 and sw >= 3 and max(sw / sh, sh / sw) <= max_aspect and area > best_usable[4]:
+                        best_usable = (r - sh + 1, sc, r + 1, c, area)
+                    start_c = sc
+                if cur_h > 0:
+                    stack.append((start_c, cur_h))
+        return best_usable if best_usable[4] > 0 else best_any
+
+    def _compute_safe_zones(uv_conflict_lookup):
+        """
+        BVHTree world-space raycast geometric solver.
+        Computes exact unoccluded flat safe_rect & max-inscribed safe_circle in right-handed
+        tangent coordinates (T_u x T_v = N_proj) for every standard ground or air zone.
+        Eliminates blind coordinate guessing and prevents hatched/occluded decal notches.
+        """
+        bm_w = bmesh.new()
+        bm_w.from_mesh(main_obj.data)
+        bm_w.transform(mw)
+        bmesh.ops.triangulate(bm_w, faces=bm_w.faces[:])
+        bm_w.faces.ensure_lookup_table()
+        bm_w.normal_update()
+        uv_lay = bm_w.loops.layers.uv.active
+        bvh = BVHTree.FromBMesh(bm_w)
+
+        def _face_is_conflict(face, slot_key):
+            cmap = uv_conflict_lookup.get(slot_key)
+            if cmap is None or uv_lay is None:
+                return False
+            G = cmap.shape[0]
+            us = [l[uv_lay].uv.x % 1.0 for l in face.loops]
+            vs = [l[uv_lay].uv.y % 1.0 for l in face.loops]
+            px = min(G - 1, max(0, int(round((sum(us) / len(us)) * (G - 1)))))
+            py = min(G - 1, max(0, int(round((1.0 - sum(vs) / len(vs)) * (G - 1)))))
+            return bool(cmap[py, px])
+
+        def _is_on_wheel(pt):
+            for w in wheel_info:
+                dx = pt.x - w["xc"]
+                dz = pt.z - w["zc"]
+                if (dx * dx + dz * dz) <= (w["r_tire"] + 0.04) ** 2:
+                    return True
+            return False
+
+        # Estimate turret X/Z bounds for clean engine_deck separation on ground vehicles
+        turret_x_min, turret_x_max, turret_z_min = None, None, None
+        if turret_slots:
+            ts_set = set(turret_slots)
+            t_xs = [s["bbox"]["x"] for s in slot_details if s["slot"] in ts_set]
+            t_zs = [s["bbox"]["z"] for s in slot_details if s["slot"] in ts_set]
+            if t_xs:
+                turret_x_min = min(b[0] for b in t_xs)
+                turret_x_max = max(b[1] for b in t_xs)
+                turret_z_min = min(b[0] for b in t_zs)
+
+        # Measure real average UFP glacis normal on ground vehicles (prevents slope stretching)
+        ufp_n_proj = Vector((0.45, 0.0, 0.893)).normalized()
+        if not is_air and body_slots:
+            bset = set(body_slots)
+            front_x_cut = mn.x + sz.x * 0.62
+            acc_n = Vector((0.0, 0.0, 0.0))
+            for f in bm_w.faces:
+                if f.material_index not in bset:
+                    continue
+                fc = f.calc_center_median()
+                if fc.x > front_x_cut and f.normal.x > 0.25 and f.normal.z > 0.12 and abs(f.normal.y) < 0.35:
+                    acc_n += f.normal * f.calc_area()
+            if acc_n.length > 1e-4:
+                ufp_n_proj = Vector((max(0.20, acc_n.x), 0.0, max(0.05, acc_n.z))).normalized()
+
+        # Project all 8 bbox corners into any (T_u, T_v, N_proj) frame
+        corners = [
+            Vector((x, y, z))
+            for x in (mn.x, mx.x) for y in (mn.y, mx.y) for z in (mn.z, mx.z)
+        ]
+
+        def _scan_zone(zone_name, target_key, target_slots, t_u, t_v, n_proj,
+                       n_dot_min=0.68, extra_pred=None, flat_depth_tol=None, exclude_wheels=False):
+            if not target_slots:
+                return None
+            tset = set(target_slots)
+            tu = Vector(t_u).normalized()
+            tv = Vector(t_v).normalized()
+            np_v = Vector(n_proj).normalized()
+
+            # Use target slots' own bbox (not gun barrel's 9m bbox) for crisp 2-3cm grid resolution
+            t_bxs = [s["bbox"]["x"] for s in slot_details if s["slot"] in tset]
+            t_bys = [s["bbox"]["y"] for s in slot_details if s["slot"] in tset]
+            t_bzs = [s["bbox"]["z"] for s in slot_details if s["slot"] in tset]
+            if t_bxs:
+                z_corners = [
+                    Vector((x, y, z))
+                    for x in (min(b[0] for b in t_bxs), max(b[1] for b in t_bxs))
+                    for y in (min(b[0] for b in t_bys), max(b[1] for b in t_bys))
+                    for z in (min(b[0] for b in t_bzs), max(b[1] for b in t_bzs))
+                ]
+            else:
+                z_corners = corners
+
+            us = [c.dot(tu) for c in z_corners]
+            vs = [c.dot(tv) for c in z_corners]
+            ns = [c.dot(np_v) for c in corners]
+            u0, u1 = min(us), max(us)
+            v0, v1 = min(vs), max(vs)
+            n_max = max(ns) + 2.0
+            max_dist = (max(ns) - min(ns)) + 4.0
+
+            span_uv = max(u1 - u0, v1 - v0)
+            step = max(span_uv / 180.0, 0.018)
+            nu = max(16, int(round((u1 - u0) / step)))
+            nv = max(16, int(round((v1 - v0) / step)))
+            du = (u1 - u0) / nu
+            dv = (v1 - v0) / nv
+
+            valid = np.zeros((nv, nu), dtype=np.uint8)
+            depth_grid = np.full((nv, nu), np.nan, dtype=np.float32)
+            ray_dir = -np_v
+
+            for iv in range(nv):
+                vc = v0 + (iv + 0.5) * dv
+                base_v = tv * vc + np_v * n_max
+                for iu in range(nu):
+                    uc = u0 + (iu + 0.5) * du
+                    origin = base_v + tu * uc
+                    loc, nrm, fidx, dist = bvh.ray_cast(origin, ray_dir, max_dist)
+                    if loc is None or fidx is None:
+                        continue
+                    face = bm_w.faces[fidx]
+                    if face.material_index not in tset:
+                        continue
+                    if nrm.dot(np_v) < n_dot_min:
+                        continue
+                    if exclude_wheels and _is_on_wheel(loc):
+                        continue
+                    if extra_pred is not None and not extra_pred(loc, nrm):
+                        continue
+                    if _face_is_conflict(face, target_key):
+                        continue
+                    valid[iv, iu] = 1
+                    depth_grid[iv, iu] = loc.dot(np_v)
+
+            if flat_depth_tol is not None and valid.sum() > 20:
+                vals = depth_grid[valid > 0]
+                # Use 60th percentile depth (favors raised main armor roof/deck over deep crevices)
+                ref_d = float(np.percentile(vals, 60))
+                valid = np.where((valid > 0) & (np.abs(depth_grid - ref_d) <= flat_depth_tol), 1, 0).astype(np.uint8)
+
+            valid_px = int(valid.sum())
+            if valid_px < 12:
+                return None
+
+            # Bridge only isolated 1-cell (~3cm) rivet/bolt speckles (surrounded by >=68% solid armor),
+            # while NEVER bridging parallel slatted radiator louver gaps (<60% local density)
+            k5 = np.ones((5, 5), dtype=np.float32) / 25.0
+            if cv2 is not None:
+                local_dens = cv2.filter2D(valid.astype(np.float32), -1, k5, borderType=cv2.BORDER_CONSTANT)
+            else:
+                pad2 = np.pad(valid.astype(np.float32), 2, mode='constant')
+                local_dens = sum(
+                    pad2[dr:dr + valid.shape[0], dc:dc + valid.shape[1]]
+                    for dr in range(5) for dc in range(5)
+                ) / 25.0
+            valid_closed = _bin_erode(_bin_dilate(valid, 3), 3)
+            valid_solid = ((valid_closed > 0) & ((valid > 0) | (local_dens >= 0.68))).astype(np.uint8)
+            valid_safe = _bin_erode(valid_solid, 3)
+            if valid_safe.sum() < 9:
+                valid_safe = valid_solid if valid_solid.sum() >= 9 else valid
+            valid_safe = valid_safe.copy()
+            valid_safe[0, :] = 0
+            valid_safe[-1, :] = 0
+            valid_safe[:, 0] = 0
+            valid_safe[:, -1] = 0
+            if valid_safe.sum() < 4:
+                return None
+
+            # 1. Exact maximum inscribed circle via Euclidean distance transform
+            dt = _bin_dist_transform(valid_safe)
+            max_idx = np.unravel_index(int(np.argmax(dt)), dt.shape)
+            max_r_px = float(dt[max_idx])
+            cell_m = 0.5 * (du + dv)
+            c_u = u0 + (max_idx[1] + 0.5) * du
+            c_v = v0 + (max_idx[0] + 0.5) * dv
+            max_r_m = max(0.02, max_r_px * cell_m)
+            c_depth = float(depth_grid[max_idx]) if not np.isnan(depth_grid[max_idx]) else float(np.nanmedian(depth_grid[valid > 0]))
+            c_xyz = tu * c_u + tv * c_v + np_v * c_depth
+
+            # 2. Exact largest interior axis-aligned rectangle
+            r0, c0, r1, c1, rect_area = _largest_interior_rect(valid_safe)
+            ru0 = u0 + c0 * du
+            ru1 = u0 + c1 * du
+            rv0 = v0 + r0 * dv
+            rv1 = v0 + r1 * dv
+            rw = max(0.02, ru1 - ru0)
+            rh = max(0.02, rv1 - rv0)
+
+            # 3. Full valid bounding box & depth slab range (prevents opposite-wall / interior-floor projection bleed)
+            vy, vx = np.where(valid > 0)
+            bu0, bu1 = u0 + int(vx.min()) * du, u0 + (int(vx.max()) + 1) * du
+            bv0, bv1 = v0 + int(vy.min()) * dv, v0 + (int(vy.max()) + 1) * dv
+            v_depths = depth_grid[valid > 0]
+            d_min = float(np.percentile(v_depths, 2)) - 0.12
+            d_max = float(np.percentile(v_depths, 98)) + 0.14
+
+            return {
+                "zone": zone_name,
+                "target": target_key,
+                "frame": {
+                    "t_u": [round(tu.x, 5), round(tu.y, 5), round(tu.z, 5)],
+                    "t_v": [round(tv.x, 5), round(tv.y, 5), round(tv.z, 5)],
+                    "n_proj": [round(np_v.x, 5), round(np_v.y, 5), round(np_v.z, 5)],
+                    "n_dot_min": round(float(n_dot_min), 3),
+                    "depth_range": [round(d_min, 4), round(d_max, 4)],
+                },
+                "valid_area_m2": round(float(valid_px * du * dv), 3),
+                "safe_circle": {
+                    "center_u": round(float(c_u), 4),
+                    "center_v": round(float(c_v), 4),
+                    "max_radius": round(float(max_r_m), 4),
+                    "center_xyz": [round(float(c_xyz.x), 3), round(float(c_xyz.y), 3), round(float(c_xyz.z), 3)],
+                },
+                "safe_rect": {
+                    "u_min": round(float(ru0), 4),
+                    "u_max": round(float(ru1), 4),
+                    "v_min": round(float(rv0), 4),
+                    "v_max": round(float(rv1), 4),
+                    "width": round(float(rw), 4),
+                    "height": round(float(rh), 4),
+                    "aspect": round(float(rw / max(rh, 1e-4)), 3),
+                },
+                "valid_bbox": {
+                    "u_min": round(float(bu0), 4),
+                    "u_max": round(float(bu1), 4),
+                    "v_min": round(float(bv0), 4),
+                    "v_max": round(float(bv1), 4),
+                    "width": round(float(bu1 - bu0), 4),
+                    "height": round(float(bv1 - bv0), 4),
+                },
+            }
+
+        zones = {}
+        if is_air:
+            tail_x_cut = mn.x + sz.x * 0.34
+            tail_z_cut = center.z + sz.z * 0.08
+            specs = [
+                ("top_planform",   "body", body_slots, (0, -1, 0), (1, 0, 0), (0, 0, 1),  0.45, None, None, False),
+                ("top_wing_left",  "body", body_slots, (0, -1, 0), (1, 0, 0), (0, 0, 1),  0.45, lambda p, n: p.y > sz.y * 0.06, None, False),
+                ("top_wing_right", "body", body_slots, (0, -1, 0), (1, 0, 0), (0, 0, 1),  0.45, lambda p, n: p.y < -sz.y * 0.06, None, False),
+                ("top_spine",      "body", body_slots, (0, -1, 0), (1, 0, 0), (0, 0, 1),  0.50, lambda p, n: abs(p.y) <= sz.y * 0.16, None, False),
+                ("bottom_belly",   "body", body_slots, (0, 1, 0),  (1, 0, 0), (0, 0, -1), 0.45, None, None, False),
+                ("tail_left",      "body", body_slots, (-1, 0, 0), (0, 0, 1), (0, 1, 0),  0.50, lambda p, n: p.x < tail_x_cut and p.z > tail_z_cut, None, False),
+                ("tail_right",     "body", body_slots, (1, 0, 0),  (0, 0, 1), (0, -1, 0), 0.50, lambda p, n: p.x < tail_x_cut and p.z > tail_z_cut, None, False),
+                ("fuselage_left",  "body", body_slots, (-1, 0, 0), (0, 0, 1), (0, 1, 0),  0.50, lambda p, n: p.x >= tail_x_cut, None, False),
+                ("fuselage_right", "body", body_slots, (1, 0, 0),  (0, 0, 1), (0, -1, 0), 0.50, lambda p, n: p.x >= tail_x_cut, None, False),
+            ]
+        else:
+            rear_deck_x_max = (turret_x_min + 0.35) if turret_x_min is not None else (center.x + sz.x * 0.05)
+            ufp_x_min = mn.x + sz.x * 0.55
+            ufp_t_v = (-ufp_n_proj.z, 0.0, ufp_n_proj.x)
+            specs = [
+                ("engine_deck",  "body",   body_slots,   (0, -1, 0), (1, 0, 0), (0, 0, 1),  0.72, lambda p, n: p.x <= rear_deck_x_max, 0.28, False),
+                ("hull_top",     "body",   body_slots,   (0, -1, 0), (1, 0, 0), (0, 0, 1),  0.70, None, 0.35, False),
+                ("ufp",          "body",   body_slots,   (0, 1, 0),  ufp_t_v,   tuple(ufp_n_proj), 0.68, lambda p, n: p.x >= ufp_x_min, 0.32, False),
+                ("left_side",    "body",   body_slots,   (-1, 0, 0), (0, 0, 1), (0, 1, 0),  0.68, None, 0.32, True),
+                ("right_side",   "body",   body_slots,   (1, 0, 0),  (0, 0, 1), (0, -1, 0), 0.68, None, 0.32, True),
+                ("rear_hull",    "body",   body_slots,   (0, -1, 0), (0, 0, 1), (-1, 0, 0), 0.58, None, 0.38, False),
+                ("turret_top",   "turret", turret_slots, (0, -1, 0), (1, 0, 0), (0, 0, 1),  0.68, None, 0.22, False),
+                ("turret_left",  "turret", turret_slots, (-1, 0, 0), (0, 0, 1), (0, 1, 0),  0.55, None, 0.35, False),
+                ("turret_right", "turret", turret_slots, (1, 0, 0),  (0, 0, 1), (0, -1, 0), 0.55, None, 0.35, False),
+                ("turret_rear",  "turret", turret_slots, (0, -1, 0), (0, 0, 1), (-1, 0, 0), 0.55, None, 0.35, False),
+            ]
+
+        for zname, tkey, tslots, tu, tv, np_v, ndm, pred, dtol, ex_w in specs:
+            info = _scan_zone(zname, tkey, tslots, tu, tv, np_v, ndm, pred, dtol, ex_w)
+            if info is not None:
+                zones[zname] = info
+
+        bm_w.free()
+        return zones
+
     uv_overlap = {}
+    uv_conflicts = {}
+    uv_conflict_lookup = {}
     air_zone_masks = {}
+    ground_zone_masks = {}
 
     if body_slots:
         bset = set(body_slots)
@@ -538,6 +1015,18 @@ def _run_blender_inner(args):
         ok_r = bake_emit(create_submesh("b_rf", bset, lambda c, n: c.y < -0.25), white_b, 2048, 2048, p_r, margin=4, is_gray=True)
         if ok_l and ok_r:
             uv_overlap["left_vs_right"] = _measure_overlap(p_l, p_r)
+
+        # Compute exact multi-part UV conflict mask for body
+        b_conf_map, b_conf_stats = _compute_uv_conflict_mask(bset, out_dir / "body_uv_conflict.png", grid_size=1024)
+        if b_conf_stats is not None:
+            uv_conflicts["body"] = b_conf_stats
+            uv_conflict_lookup["body"] = b_conf_map
+
+        if turret_slots:
+            t_conf_map, t_conf_stats = _compute_uv_conflict_mask(set(turret_slots), out_dir / "turret_uv_conflict.png", grid_size=1024)
+            if t_conf_stats is not None:
+                uv_conflicts["turret"] = t_conf_stats
+                uv_conflict_lookup["turret"] = t_conf_map
 
         if is_air:
             # Aircraft 6-zone geometric masks (Top Planform, Bottom Belly, Vertical Tail L/R, Fuselage Side L/R)
@@ -568,6 +1057,33 @@ def _run_blender_inner(args):
             if bake_emit(create_submesh("m_noz", bset, lambda c, n: (c.x < nozzle_x) and (abs(c.y) < nozzle_y) and (c.z < center.z + sz.z * 0.22)),
                          white_b, 2048, 2048, p_noz, margin=4, is_gray=True):
                 air_zone_masks["air_nozzle"] = str(p_noz)
+        else:
+            # Ground zone geometric masks (top deck, front glacis, rear hull, left/right sides)
+            ground_preds = {
+                "body_top":   lambda c, n: n.z > 0.68,
+                "body_front": lambda c, n: (c.x > mn.x + sz.x * 0.52) and (n.x > 0.28),
+                "body_rear":  lambda c, n: n.x < -0.55,
+                "body_left":  lambda c, n: n.y > 0.65,
+                "body_right": lambda c, n: n.y < -0.65,
+            }
+            for zname, pred in ground_preds.items():
+                zp = out_dir / f"{zname}_msk.png"
+                if bake_emit(create_submesh(f"m_{zname}", bset, pred), white_b, 2048, 2048, zp, margin=4, is_gray=True):
+                    ground_zone_masks[zname] = str(zp)
+            if turret_slots:
+                tset_m = set(turret_slots)
+                for zname, pred in (
+                    ("turret_lfull", lambda c, n: c.y > 0.20),
+                    ("turret_rfull", lambda c, n: c.y < -0.20),
+                    ("turret_top",   lambda c, n: n.z > 0.65),
+                ):
+                    zp = out_dir / f"{zname}_msk.png"
+                    if bake_emit(create_submesh(f"m_{zname}", tset_m, pred), white_b, 2048, 2048, zp, margin=4, is_gray=True):
+                        ground_zone_masks[zname] = str(zp)
+
+        safe_zones = _compute_safe_zones(uv_conflict_lookup)
+    else:
+        safe_zones = {}
 
         if not args.skip_ao:
             ao_path = out_dir / "body_3d_ao.png"
@@ -650,6 +1166,9 @@ def _run_blender_inner(args):
         "ground_accessory_groups": ground_accessory_groups,
         "alpha_sensitive_groups": alpha_sensitive_groups,
         "air_zone_masks": air_zone_masks,
+        "ground_zone_masks": ground_zone_masks,
+        "safe_zones": safe_zones,
+        "uv_conflicts": uv_conflicts,
         "template_blk_info": template_info,
         "slot_groups": slot_groups,
         "slots": slot_details,
@@ -657,7 +1176,7 @@ def _run_blender_inner(args):
         "detected_wheels": wheel_info,
     }
     Path(args.profile).write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"PROFILE_SAVED: {args.profile} (type={args.vehicle_type}, main={body_key}_{body_suffix}, wheels={len(wheel_info)}, gpu={gpu_backend})")
+    print(f"PROFILE_SAVED: {args.profile} (type={args.vehicle_type}, main={body_key}_{body_suffix}, wheels={len(wheel_info)}, safe_zones={len(safe_zones)}, gpu={gpu_backend})")
 
 
 def main():
@@ -675,6 +1194,7 @@ def main():
     ap.add_argument("--template-dir", default=None, help="Optional UserSkins/template_<unit> dir to auto-parse official .blk")
     ap.add_argument("--template-json", default=None, help="Internal parsed template JSON path")
     ap.add_argument("--lod", type=int, default=0)
+    ap.add_argument("--grp", default=None, help="Optional explicit .grp archive path override")
     ap.add_argument("--game-dir", default=None)
     ap.add_argument("--work-dir", default=None)
     ap.add_argument("--blender-exe", default=None)

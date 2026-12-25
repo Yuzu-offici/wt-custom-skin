@@ -134,11 +134,14 @@ python "$env:USERPROFILE\.gemini\config\plugins\wt-custom-skin\skills\wt-custom-
 ### 场景 4：无损一键切换已有涂装的漆面材质
 > “保留当前构图不变，把整车漆面从 `tactical_satin` 切换为 `candy_clearcoat`（或 `carbon_stealth`），重新合成 `_n.dds` 并刷新。”
 
-### 场景 5：现代复杂主战坦克（多附加装甲 / 配件统一 / 镂空网兜保护）与轮组精修
-> “给 M1A2 SEP2 Trophy（或 M1A2 SEP3 / OF-40 MTCA）做全套涂装，附加反应装甲、主动防御与推土铲同步上色，炮塔储物包/弹药箱/机枪/履带按角色配色，同时把国家底纹迷彩替换成同色基底，保持网兜镂空不穿帮。”
+### 场景 5：现代复杂主战坦克（多附加装甲 / UV 防串图 / 安全区零缺口）与轮组精修
+> “给 M1A2 SEP2 Trophy（或 T-80UD / M1A2 SEP3 / OF-40 MTCA）做全套涂装，车尾引擎盖贴角色图、炮塔顶面加完整圆形徽记，附加装甲与配件同步上色，保持网兜镂空不穿帮。”
 
-- **现代陆战专项增强（v1.4）**：自动解析 `template_<unit>/<unit>.blk` 中的 `replace_tex` 与 `set_tex`（含 `param:t="camo_skin_tex"`）；自动识别并按原生宽高比烘焙 `4096×4096` 1:1 炮塔及 `*_add` / `*_trophy` / `*_sep*` / `*_blade` 附加装甲 2K AO；自动生成布包（哑光织物）、弹药箱/油桶（车身同色）、机枪（枪金属）、履带（哑光深钢）与国家平铺迷彩兜底块（`us_camo_olive*` 等，杜绝小零件漏绿）；对 `net_*` 炮塔铁丝网兜与 `optic_glass*` 光学镜片保留原生镂空 Alpha 通道，不因全局 `Alpha=0` 导致透明网兜变实心块。
-- **轮式车专项**：支持轮胎纯黑哑光橡胶（3D 径向轮轴包覆，零胎顶泛白）+ 锻造金属轮盘 + 撞色外唇环精修。
+- **v1.6 声明式引擎、自动完整度质检与陆战防错增强**：
+  - **多部件 UV 冲突检测（`body_uv_conflict.png` / `turret_uv_conflict.png`）**：预处理阶段自动扫描所有三角面在 UV 空间的实际重叠，把左右镜像和同侧复用小件（散热百叶窗、挡泥板、复用挂钩/反应装甲）标记并自动隔离，根治局部贴图撕裂与串图；
+  - **安全平坦区与最大内切圆测算（`safe_zones`）**：通过 3D 射线遮挡检测自动算出引擎盖（`engine_deck`）、炮塔顶（`turret_top`）、首上（`ufp`）与侧裙的最大无遮挡矩形和最大内切圆，配合声明式 `skin_spec.json` + `bake_wt_skin.py` + `compose_wt_skin.py`，大幅降低多轮微调难度（对 DeepSeek 等通用模型同样稳定），圆形徽记严丝合缝无缺口；
+  - **自动 3D 量化完整度质检（`qc_wt_skin.py` → `qc_report.json`）+ 正交米制标尺特写（`--closeup --ruler`）**：合成后自动对每个贴花执行 3D 射线可见性与 36 扇区圆度缺口检测，精准指出被哪个部件遮挡/往哪边出现缺口，并给出直接可写入 `skin_spec.json` 的 `offset/scale` 纠偏建议；可选输出带 0.25m/0.5m 米制标尺与安全区框线的正交局部特写图；
+  - **现代陆战全套配套**：自动解析 `replace_tex` / `set_tex`（含 `camo_skin_tex`），支持 1:1 4K 炮塔、多附加装甲、`net_*`/`optic_glass*` 镂空保护、布包/油桶/机枪/履带按角色配色与国家底纹迷彩兜底，以及 3D 径向轮轴黑胶胎精修。
 
 ### 场景 6：制作空战飞机 / 直升机涂装（已按真机样本全面优化）
 > “用空战模式帮我做一个 F/A-18D（或 F-2A / JAS-39C / Su-30SM2）的自定义涂装，流派选 `itasha_clean`（或 `splinter_camo`），材质选 `air_itasha_silk`（或 `air_stealth_ram`），开启去全局划痕细节并同步配套挂架与副油箱。”
