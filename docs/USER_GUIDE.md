@@ -143,10 +143,11 @@ python "$env:USERPROFILE\.gemini\config\plugins\wt-custom-skin\skills\wt-custom-
   - **自动 3D 量化完整度质检（`qc_wt_skin.py` → `qc_report.json`）+ 正交米制标尺特写（`--closeup --ruler`）**：合成后自动对每个贴花执行 3D 射线可见性与 36 扇区圆度缺口检测，精准指出被哪个部件遮挡/往哪边出现缺口，并给出直接可写入 `skin_spec.json` 的 `offset/scale` 纠偏建议；可选输出带 0.25m/0.5m 米制标尺与安全区框线的正交局部特写图；
   - **现代陆战全套配套**：自动解析 `replace_tex` / `set_tex`（含 `camo_skin_tex`），支持 1:1 4K 炮塔、多附加装甲、`net_*`/`optic_glass*` 镂空保护、布包/油桶/机枪/履带按角色配色与国家底纹迷彩兜底，以及 3D 径向轮轴黑胶胎精修。
 
-### 场景 6：制作空战飞机 / 直升机涂装（已按真机样本全面优化）
-> “用空战模式帮我做一个 F/A-18D（或 F-2A / JAS-39C / Su-30SM2）的自定义涂装，流派选 `itasha_clean`（或 `splinter_camo`），材质选 `air_itasha_silk`（或 `air_stealth_ram`），开启去全局划痕细节并同步配套挂架与副油箱。”
+### 场景 6：制作空战飞机 / 直升机涂装与 3D 配套导弹/挂载定制（v1.7 全面升级）
+> “用空战模式帮我做一个 F/A-18D（或幻影 2000-5Ei / F-15J(M) / Su-30SM2）的自定义涂装，并同步用 `paint_wt_ordnance.py` 定制配套导弹与副油箱，弹身印角色名与主题色环，先出多弹并排预览展板给我看。”
 
-- **空战专项增强**：自动解析游戏车库生成的 `template_<unit>/<unit>.blk`（精准区分现代战机 `*_c*` 与早期飞机 `*_a*`，不再误写后缀）；自动剔除透明座舱盖，保护起落架舱与尾喷口原生金属细节，叠加 4K 航空蒙皮缝线与铆钉，自动清除 `aircraft_normal_detail_n*` / `aircraft_metal_detail_c*` 全局金属划痕噪点，并在 6 视角质检中增加 **正顶全翼面** 与 **正仰全机腹（配底部补光）**。
+- **空战专项增强**：自动解析游戏车库生成的 `template_<unit>/<unit>.blk`（精准区分现代战机 `*_c*` 与早期飞机 `*_a*`）；自动剔除透明座舱盖，保护起落架舱与尾喷口原生金属细节，叠加 4K 纯法线航空蒙皮缝线与铆钉（杜绝原版机徽文字残影），自动清除 `aircraft_normal_detail_n*` / `aircraft_metal_detail_c*` 全局金属划痕噪点。
+- **3D 配套导弹 / 副油箱 / 吊舱 / 炸弹引擎（v1.7）**：从 `aces.vromfs.bin` 自动发现该机可挂全部导弹与外挂，从 `aces.grp` 解包原版 LOD 0 3D 模型与高清法线，自动识别真实的独立 `_c` / `_n` 槽位名（解决 AIM-120B / MICA-EM 等跨名复用坑）；基于 3D 圆柱坐标与径向弹翼分离逐像素烘焙 4 套风格（`itasha_theme` / `racing_astral` / `tactical_stencil` / `stealth_mecha`），支持双面正向自定义文字铭文、环绕小图贴花、红外导引头玻璃保护与原版铆钉保留；支持先出多弹并排渲染展板确认，再安全增量合并进已有战机 `UserSkins/<skin>/<unit>.blk`（无需重做飞机）。
 
 ---
 

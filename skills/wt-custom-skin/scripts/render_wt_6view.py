@@ -120,6 +120,9 @@ def main():
                         break
         if matched_main and args.gloss and not is_matte_acc:
             for node in nt.nodes:
+                if node.type == 'NORMAL_MAP' and 'Strength' in node.inputs:
+                    # Soften raw gritty cast-armor / mud normal micro-noise under clearcoat so preview matches polished porcelain/gloss finish
+                    node.inputs['Strength'].default_value = 0.34 if not is_air else 0.45
                 if node.type == 'BSDF_PRINCIPLED':
                     for inp_name in ('Roughness', 'Metallic'):
                         if inp_name in node.inputs and node.inputs[inp_name].is_linked:

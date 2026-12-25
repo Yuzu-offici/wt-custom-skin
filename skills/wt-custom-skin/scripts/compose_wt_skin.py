@@ -155,7 +155,12 @@ def main():
         bp = load_design_blueprint(bp_path)
         palette_rgb.update(bp["colors_rgb"])
         if bp["pbr_preset"] == pbr_preset_name:
-            pbr_cfg = bp["pbr_calibrated"]
+            pbr_cfg = dict(bp["pbr_calibrated"])
+
+    pbr_cfg = dict(pbr_cfg)
+    for pk, pv in (spec.get("pbr_override") or {}).items():
+        if pv is not None:
+            pbr_cfg[pk] = pv
 
     base_coat_cfg = spec.get("base_coat") or {}
     protect_uv_conflicts = bool(base_coat_cfg.get("protect_uv_conflicts", True))
@@ -217,6 +222,16 @@ def main():
 
         # Isolate & composite all declarative decals on this part
         col = base_c.copy()
+
+        # For dual_lr_split base coats, paint genuinely mirrored L/R shared UV pixels (e.g. shared side-skirt flaps / front mudguards)
+        # cleanly in dark_frame so neither side gets half-light/half-dark UV bleed artifacts.
+        if manifest.get("pattern") == "dual_lr_split" and m_lfull is not None and m_rfull is not None:
+            shared_lr = ((m_lfull > 0.30) & (m_rfull > 0.30)).astype(np.float32)
+            shared_lr = cv2.GaussianBlur(shared_lr, (3, 3), 0)[:, :, None]
+            drk_col = np.array([c / 255.0 for c in palette_rgb["dark_frame"]], dtype=np.float32)[None, None, :]
+            col = col * (1.0 - shared_lr) + drk_col * shared_lr
+            dark_msk = np.clip(np.maximum(dark_msk, shared_lr[:, :, 0]), 0.0, 1.0)
+
         art_union = np.zeros((h, w), dtype=np.float32)
         part_decals = decals_by_target.get(role, [])
         if part_decals:
@@ -232,6 +247,7 @@ def main():
                     "mask": dm,
                     "z_order": d["z_order"],
                     "allow_uv_conflict": d.get("allow_uv_conflict", False),
+                    "allow_lr_mirror": d.get("allow_lr_mirror", False),
                 })
 
             wheel_guard = np.clip(rubber_msk + hub_msk, 0.0, 1.0) if (rubber_msk is not None and hub_msk is not None) else rubber_msk

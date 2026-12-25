@@ -83,8 +83,10 @@ python ./scripts/prep_wt_vehicle.py --unit <unit_id> --model <model_name> --vehi
    ```powershell
    python ./scripts/bake_wt_skin.py --init-spec --profile <vehicle_profile.json> --blueprint <design_blueprint.json> --skin-name <skin_name> --out skin_spec.json
    ```
-2. Edit ONLY the `"decals"` array (and optional `"palette_override"` / `"base_coat"`) in `skin_spec.json`:
-   - Each decal specifies: `"id"`, `"zone"` (e.g. `engine_deck`, `turret_top`, `ufp`, `left_side`, `right_side`, `rear_hull`, `top_planform`, `tail_left`), `"image"`, `"shape"` (`soft_rect` | `portrait` | `full_rect` | `circle` | `ring`), `"placement"` (`safe_rect` | `safe_circle` | `valid_bbox` | `manual`), `"scale"`, `"offset": [du, dv]`, `"rotation_deg"`, `"feather"`, `"z_order"`.
+2. Edit ONLY the `"decals"` array (and optional `"palette_override"` / `"pbr_override"` / `"base_coat"`) in `skin_spec.json`:
+   - Supported `base_coat.pattern` presets include `auto`, `clean_split`, `geometric_split`, `racing_stripe`, `splinter_camo`, `solid_tactical`, `dual_lr_split`, `ceremonial_livery`, `obsidian_ceremonial`, and `baroque_silver_livery`.
+   - Optional `pbr_override` supports `edge_strength`, `ao_base`, `ao_art`, `gamma`, and `normal_strength` (edge-preserving bilateral smoothing of raw cast/mud micro-noise under gloss clearcoats).
+   - Each decal specifies: `"id"`, `"zone"` (e.g. `engine_deck`, `turret_top`, `ufp`, `left_side`, `right_side`, `rear_hull`, `top_planform`, `tail_left`), `"image"`, `"shape"` (`soft_rect` | `portrait` | `full_rect` | `circle` | `ring`), `"placement"` (`safe_rect` | `safe_circle` | `valid_bbox` | `manual`), `"scale"`, `"offset": [du, dv]`, `"rotation_deg"`, `"feather"`, `"z_order"`, plus optional `"custom_frame"` (for arbitrary sloped cheeks/panels) and `"allow_lr_mirror"` (for mirror-safe symmetric side-skirt ornaments).
    - **Circular emblems / rings (`shape: "circle"` or `"ring"`, `placement: "safe_circle"`)**: Automatically placed at the exact unoccluded `safe_circle.center` inside `safe_circle.max_radius * scale` with 1:1 aspect ratio, 6% guard padding, and depth-slab gating — mathematically guaranteed **zero hatch/projection notches**!
    - **Multi-turn user refinements**: Modify ONLY the specific JSON fields in `skin_spec.json` (e.g. adjust `scale`, `offset`, `zone`, `pbr_preset`, `palette_override`) and re-run `bake_wt_skin.py` + `compose_wt_skin.py` — never rewrite custom scripts from scratch.
 3. Run the unified Cycles GPU 3D baker (enforces `extension='CLIP'`, strict normal + 3D depth-slab gating, exact right-handed tangent frames `T_u × T_v = N_proj`, native aspect-ratio preservation, and automatic 3D radial cylindrical wheel/hub baking from `detected_wheels`):
@@ -119,6 +121,28 @@ This automatically:
 2. Coordinates ground accessories + national camo-tile fallback (while skipping `net_*` / `optic_glass*` cutouts) OR aircraft pylons/drop-tanks + `clean_air_detail=True`.
 3. Exports ONLY clean 128-byte classic DX9 `A8R8G8B8` `.dds` and `.blk` files into `UserSkins/<skin_name>/` (with automatic stray-PNG guard).
 4. Remind the user to select the skin in War Thunder's hangar and press `Alt + F9` to hot-reload (and that any future tweaks only need editing `skin_spec.json`).
+
+## Step 7 (Aircraft Add-On): Custom 3D Missiles, Drop Tanks, Pods & Guided Bombs (`paint_wt_ordnance.py`)
+
+Whenever the user wants custom coordinated missiles, drop tanks, targeting pods, or guided bombs for an aircraft (either during a new build OR incrementally added to an existing deployed aircraft skin without re-baking the fuselage), use [paint_wt_ordnance.py](./scripts/paint_wt_ordnance.py):
+
+1. **Auto-Discover, Unpack from `aces.grp` & Generate `ordnance_spec.json`**:
+   ```powershell
+   python ./scripts/paint_wt_ordnance.py --init-spec --unit <unit_id> --blueprint <design_blueprint.json> --skin-name <skin_name> --style itasha_theme --stencil-prefix "<NAME>" [--wrap-image <art.jpg>] [--filter mica,magic,drop_tank] --out ordnance_spec.json
+   ```
+   - Automatically discovers every missile/drop-tank/pod/bomb from `aces.vromfs.bin:gamedata/flightmodels/<unit_id>.blk`, unpacks LOD 0 glTF + native `_c`/`_n` from `aces.grp`, measures cylindrical body radius vs cruciform fin radius, and captures the **real independent `_c` and `_n` prefixes** (solving mismatches like `us_aim_120b_missile_c*` + `us_aim_120_missile_n*`, or `fr_mbda_mica_em_missile` using `fr_mbda_mica_ir_missile_c*`).
+   - Built-in 4 ordnance styles: `itasha_theme`, `racing_astral`, `tactical_stencil`, `stealth_mecha`.
+2. **3D Cylindrical Bake, Native-Normal PBR & Multi-Ordnance Showcase Preview (Before Deploying)**:
+   ```powershell
+   python ./scripts/paint_wt_ordnance.py --spec ordnance_spec.json --render-preview
+   ```
+   - Bakes pixel-exact 3D cylindrical `(t, θ)` color rings, dual-sided non-mirrored stencil text & wrap emblems, radial cruciform fins/tips, preserves IR optical seeker glass & native rivet normals, and renders a multi-ordnance showcase board (`<skin_name>_ordnance_showcase.png`) without touching `UserSkins`.
+3. **Confirmed Incremental DX9 Deployment (Merges into Aircraft `.blk`)**:
+   ```powershell
+   python ./scripts/paint_wt_ordnance.py --spec ordnance_spec.json --deploy --skin-dir "<UserSkins/skin_name>"
+   ```
+   - Writes clean DX9 `A8R8G8B8` (`Alpha=255`) ordnance `.dds` files and safely merges `replace_tex{}` blocks into `<unit_id>.blk` via `merge_skin_blk_entries()` without disturbing existing aircraft entries.
+
 - Ground format & 12-preset reference: [wt_dds_pbr_spec.md](./references/wt_dds_pbr_spec.md)
 - Aircraft/Helicopter empirically calibrated guide: [aircraft_dds_spec.md](./references/aircraft_dds_spec.md)
 - *(Optional advanced visual tool for users who want interactive drag-and-drop slot planning or a live PBR shader simulator: [resources/handbook.html](./resources/handbook.html).)*

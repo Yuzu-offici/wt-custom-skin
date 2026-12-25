@@ -709,10 +709,11 @@ def isolate_decal_layers(
         guard = not_wheel * not_mech
         if not item.get("allow_uv_conflict", False):
             guard = guard * not_conflict
-        if zone in left_zones and rfull_dil is not None:
-            guard = guard * (1.0 - rfull_dil)
-        elif zone in right_zones and lfull_dil is not None:
-            guard = guard * (1.0 - lfull_dil)
+        if not item.get("allow_lr_mirror", False):
+            if zone in left_zones and rfull_dil is not None:
+                guard = guard * (1.0 - rfull_dil)
+            elif zone in right_zones and lfull_dil is not None:
+                guard = guard * (1.0 - lfull_dil)
 
         m_clean = np.clip(raw_m * guard * (1.0 - claimed), 0.0, 1.0)
         m_clean = cv2.GaussianBlur(m_clean, (3, 3), 0)
@@ -899,11 +900,19 @@ def build_normal_dds_from_preset(
         B = B * (1.0 - mp) + orig_met * mp
 
     ny = (255 - n_rgb[:, :, 1]) if flip_normal_y else n_rgb[:, :, 1]
+    nx = n_rgb[:, :, 0]
+    norm_str = float(p.get("normal_strength", 1.0)) if isinstance(p, dict) else 1.0
+    if norm_str < 0.99:
+        # Preserve bold armor panel seams & rivets while smoothing tiny gritty paint-chip micro-noise under gloss clearcoats
+        nx_f = cv2.bilateralFilter(nx, d=5, sigmaColor=22, sigmaSpace=5).astype(np.float32)
+        ny_f = cv2.bilateralFilter(ny, d=5, sigmaColor=22, sigmaSpace=5).astype(np.float32)
+        nx = np.clip(128.0 + (nx_f - 128.0) * norm_str, 0, 255).astype(np.uint8)
+        ny = np.clip(128.0 + (ny_f - 128.0) * norm_str, 0, 255).astype(np.uint8)
     bgra = np.empty((th, tw, 4), dtype=np.uint8)
     bgra[:, :, 0] = np.clip(B, 0, 248).astype(np.uint8)    # B = Metallic
     bgra[:, :, 1] = ny                                      # G = NormalY
     bgra[:, :, 2] = np.clip(R, 12, 248).astype(np.uint8)   # R = Smoothness
-    bgra[:, :, 3] = n_rgb[:, :, 0]                         # A = NormalX
+    bgra[:, :, 3] = nx                                      # A = NormalX
     write_dx9_dds(bgra, out_n_path, is_bgra=True)
 
 
@@ -1241,6 +1250,40 @@ def write_skin_blk(
     if extra_unit_blks:
         for var_id, var_pairs in extra_unit_blks.items():
             _emit_blk(var_id, var_pairs)
+
+
+def merge_skin_blk_entries(blk_path, replace_pairs, block_type="replace_tex"):
+    """
+    安全增量合并/更新已有战机或载具 <unit_id>.blk 中的贴图替换块（用于为已有涂装补做配套导弹/副油箱/吊舱）：
+      - 保留原有全部机身/挂架/去划痕条目不动
+      - 若某 from:t 槽位已存在则原地更新其 to:t（不产生重复块）
+      - 若为新槽位则整齐追加至文件末尾
+    """
+    os.makedirs(os.path.dirname(os.path.abspath(blk_path)), exist_ok=True)
+    if os.path.isfile(blk_path):
+        txt = open(blk_path, "r", encoding="utf-8-sig", errors="ignore").read()
+    else:
+        txt = 'name:t="user"\n'
+
+    added = 0
+    updated = 0
+    for frm, to in (replace_pairs or []):
+        pat = re.compile(
+            r'((?:replace_tex|set_tex)\s*\{[^}]*from:t\s*=\s*"' + re.escape(frm) + r'"[^}]*to:t\s*=\s*")([^"]+)(")',
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        if pat.search(txt):
+            txt = pat.sub(lambda m: m.group(1) + to + m.group(3), txt, count=1)
+            updated += 1
+        else:
+            if not txt.endswith("\n"):
+                txt += "\n"
+            txt += f'\n{block_type}{{\n  from:t="{frm}"\n  to:t="{to}"\n}}\n'
+            added += 1
+
+    with open(blk_path, "w", encoding="utf-8") as f:
+        f.write(txt)
+    print(f"MERGED BLK: {blk_path} (added={added}, updated={updated})")
 
 
 def _cli():

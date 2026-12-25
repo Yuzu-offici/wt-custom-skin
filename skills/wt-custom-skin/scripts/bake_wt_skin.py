@@ -620,13 +620,33 @@ def _run_blender_inner(args):
 
         # Compute pattern masks: m_sec, m_drk, m_acc, m_met
         if part_role == "gun":
-            # Sleek two-tone gun barrel: dark base + primary mid-band + metallic muzzle tip
-            m_drk = _map_range(nt, nx, 0.65, 0.67, 1.0, 0.0)
-            m_sec = _map_range(nt, nx, 0.72, 0.74, 0.0, 1.0)
-            m_acc = _math(nt, 'MULTIPLY',
-                          _map_range(nt, nx, 0.70, 0.71, 0.0, 1.0),
-                          _map_range(nt, nx, 0.73, 0.74, 1.0, 0.0))
-            m_met = _map_range(nt, nx, 0.88, 0.90, 0.0, 1.0)
+            if pattern in ("ceremonial_livery", "obsidian_ceremonial", "baroque_silver_livery"):
+                # Ceremonial barrel: porcelain base + royal navy bore evacuator + twin champagne-gold rings + silver muzzle
+                m_sec = _math(nt, 'MULTIPLY',
+                              _map_range(nt, nx, 0.675, 0.682, 0.0, 1.0),
+                              _map_range(nt, nx, 0.775, 0.782, 1.0, 0.0))
+                m_drk = _map_range(nt, nx, 0.610, 0.618, 1.0, 0.0)
+                g_ring1 = _math(nt, 'MULTIPLY',
+                                _map_range(nt, nx, 0.665, 0.669, 0.0, 1.0),
+                                _map_range(nt, nx, 0.673, 0.677, 1.0, 0.0))
+                g_ring2 = _math(nt, 'MULTIPLY',
+                                _map_range(nt, nx, 0.782, 0.786, 0.0, 1.0),
+                                _map_range(nt, nx, 0.790, 0.794, 1.0, 0.0))
+                g_ring3 = _math(nt, 'MULTIPLY',
+                                _map_range(nt, nx, 0.942, 0.946, 0.0, 1.0),
+                                _map_range(nt, nx, 0.952, 0.956, 1.0, 0.0))
+                m_acc = _math(nt, 'MULTIPLY',
+                              _map_range(nt, nx, 0.796, 0.800, 0.0, 1.0),
+                              _map_range(nt, nx, 0.808, 0.812, 1.0, 0.0))
+                m_met = _math(nt, 'MAXIMUM', _math(nt, 'MAXIMUM', g_ring1, g_ring2), g_ring3)
+            else:
+                # Sleek two-tone gun barrel: dark base + primary mid-band + metallic muzzle tip
+                m_drk = _map_range(nt, nx, 0.65, 0.67, 1.0, 0.0)
+                m_sec = _map_range(nt, nx, 0.72, 0.74, 0.0, 1.0)
+                m_acc = _math(nt, 'MULTIPLY',
+                              _map_range(nt, nx, 0.70, 0.71, 0.0, 1.0),
+                              _map_range(nt, nx, 0.73, 0.74, 1.0, 0.0))
+                m_met = _map_range(nt, nx, 0.88, 0.90, 0.0, 1.0)
         elif is_air:
             # Aircraft base coat: radome nose dark, subtle wing/spine split + accent leading/spine pinstripe
             radome_cut = 0.86
@@ -644,6 +664,17 @@ def _run_blender_inner(args):
                 f2 = _math(nt, 'FRACT', v2)
                 m_drk = _math(nt, 'MAXIMUM', m_drk, _map_range(nt, f2, 0.76, 0.78, 0.0, 1.0))
                 m_acc = _map_range(nt, f1, 0.94, 0.96, 0.0, 1.0)
+            elif pattern == "ceremonial_livery":
+                # Air ceremonial livery: porcelain dorsal wing/fuselage + royal diagonal leading/tail sweep + accent pinstripe
+                diag = _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 0.72), _math(nt, 'MULTIPLY', abs_ny, 0.85))
+                m_sec = _map_range(nt, diag, 0.78, 0.80, 0.0, 1.0)
+                m_acc = _math(nt, 'MULTIPLY',
+                              _map_range(nt, diag, 0.74, 0.75, 0.0, 1.0),
+                              _map_range(nt, diag, 0.77, 0.78, 1.0, 0.0))
+            elif pattern == "dual_lr_split":
+                abs_y_m = _math(nt, 'ABSOLUTE', sep_p.outputs['Y'])
+                m_sec = _map_range(nt, sep_p.outputs['Y'], -0.02, 0.02, 1.0, 0.0)
+                m_acc = _map_range(nt, abs_y_m, 0.03, 0.05, 1.0, 0.0)
             elif pattern == "geometric_split":
                 diag = _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 0.85), _math(nt, 'MULTIPLY', abs_ny, 0.75))
                 m_sec = _map_range(nt, diag, 0.68, 0.70, 0.0, 1.0)
@@ -677,6 +708,233 @@ def _run_blender_inner(args):
                               _map_range(nt, abs_ny, 0.155, 0.165, 0.0, 1.0),
                               _map_range(nt, abs_ny, 0.20, 0.21, 1.0, 0.0))
                 m_drk = low_hull_drk
+            elif pattern == "ceremonial_livery":
+                # Ceremonial luxury itasha livery:
+                # Porcelain/primary upper hull & turret deck + diagonal swept royal-color lower skirt/cloak +
+                # twin parallel azure accent + champagne-gold pinstripe trim along the sweep & skirt hem.
+                z_m = sep_p.outputs['Z']
+                x_m = sep_p.outputs['X']
+                abs_y_m = _math(nt, 'ABSOLUTE', sep_p.outputs['Y'])
+                if part_role == "turret":
+                    # Swept royal lower-turret cheek & bustle band with twin azure + gold pinstripe
+                    sweep_t = _math(nt, 'SUBTRACT', z_m, _math(nt, 'MULTIPLY', x_m, 0.14))
+                    m_sec = _map_range(nt, sweep_t, 1.80, 1.83, 1.0, 0.0)
+                    # Accent azure band right above the royal sweep
+                    m_acc = _math(nt, 'MULTIPLY',
+                                  _map_range(nt, sweep_t, 1.830, 1.838, 0.0, 1.0),
+                                  _map_range(nt, sweep_t, 1.872, 1.880, 1.0, 0.0))
+                    # Twin fine champagne-gold ceremonial lines bracketing the azure stripe
+                    g1 = _math(nt, 'MULTIPLY',
+                               _map_range(nt, sweep_t, 1.820, 1.825, 0.0, 1.0),
+                               _map_range(nt, sweep_t, 1.832, 1.837, 1.0, 0.0))
+                    g2 = _math(nt, 'MULTIPLY',
+                               _map_range(nt, sweep_t, 1.880, 1.885, 0.0, 1.0),
+                               _map_range(nt, sweep_t, 1.892, 1.897, 1.0, 0.0))
+                    m_met = _math(nt, 'MAXIMUM', g1, g2)
+                    m_drk = _map_range(nt, z_m, 1.56, 1.60, 1.0, 0.0)
+                else:
+                    # Hull body: crisp porcelain upper deck/UFP + swept royal-navy cloak across side skirts & rear lower hull
+                    # Side-skirt/hull sweep line stays cleanly along skirt upper seam (never bleeding onto rear fuel box)
+                    sweep_b = _math(nt, 'ADD', z_m, _math(nt, 'MULTIPLY', x_m, 0.020))
+                    m_skirt_royal = _map_range(nt, sweep_b, 1.155, 1.170, 1.0, 0.0)
+                    # Front nose lower beak royal cap
+                    m_nose_royal = _math(nt, 'MULTIPLY',
+                                         _map_range(nt, x_m, 2.78, 2.84, 0.0, 1.0),
+                                         _map_range(nt, z_m, 1.24, 1.28, 1.0, 0.0))
+                    m_sec = _math(nt, 'MAXIMUM', m_skirt_royal, m_nose_royal)
+
+                    # Crisp narrow azure accent pinstripe hugging the porcelain/royal skirt seam
+                    acc_upper = _math(nt, 'MULTIPLY',
+                                      _map_range(nt, sweep_b, 1.174, 1.180, 0.0, 1.0),
+                                      _map_range(nt, sweep_b, 1.202, 1.208, 1.0, 0.0))
+                    # Subtle diagonal azure sash on the lower royal skirt only (below z=1.08)
+                    sash_u = _math(nt, 'ADD', _math(nt, 'MULTIPLY', x_m, 0.42), _math(nt, 'MULTIPLY', z_m, 0.95))
+                    sash_f = _math(nt, 'FRACT', _math(nt, 'MULTIPLY', sash_u, 0.65))
+                    acc_skirt = _math(nt, 'MULTIPLY',
+                                      _math(nt, 'MULTIPLY',
+                                            _map_range(nt, sash_f, 0.12, 0.14, 0.0, 1.0),
+                                            _map_range(nt, sash_f, 0.165, 0.185, 1.0, 0.0)),
+                                      _math(nt, 'MULTIPLY',
+                                            _map_range(nt, z_m, 0.78, 0.82, 0.0, 1.0),
+                                            _map_range(nt, z_m, 1.06, 1.10, 1.0, 0.0)))
+                    m_acc = _math(nt, 'MAXIMUM', acc_upper, acc_skirt)
+
+                    # Razor-sharp champagne-gold ceremonial piping along sweep seam & skirt hem
+                    g_seam = _math(nt, 'MULTIPLY',
+                                   _map_range(nt, sweep_b, 1.164, 1.169, 0.0, 1.0),
+                                   _map_range(nt, sweep_b, 1.174, 1.179, 1.0, 0.0))
+                    g_hem = _math(nt, 'MULTIPLY',
+                                  _math(nt, 'MULTIPLY',
+                                        _map_range(nt, z_m, 0.865, 0.872, 0.0, 1.0),
+                                        _map_range(nt, z_m, 0.886, 0.893, 1.0, 0.0)),
+                                  _map_range(nt, abs_y_m, 1.32, 1.38, 0.0, 1.0))
+                    m_met = _math(nt, 'MAXIMUM', g_seam, g_hem)
+
+                    # Deep midnight chassis belly & rear grille bed
+                    m_drk = _map_range(nt, z_m, 0.62, 0.68, 1.0, 0.0)
+            elif pattern == "obsidian_ceremonial":
+                # Dark-obsidian luxury ceremonial livery (immune to tall radio antennas via capped armor_z_max):
+                # Deep obsidian primary armor (~75%) + crisp angular ice-silver highlights (~20%) + fine crimson/platinum piping.
+                z_m = sep_p.outputs['Z']
+                x_m = sep_p.outputs['X']
+                abs_y_m = _math(nt, 'ABSOLUTE', sep_p.outputs['Y'])
+                armor_z_max = min(mx.z, mn.z + 2.75)
+                az = _map_range(nt, z_m, mn.z, armor_z_max, 0.0, 1.0)
+                if part_role == "turret" or "turret" in part_role:
+                    # True deep obsidian turret core + crisp narrow ice-silver outer bevel rails & razor-sharp crimson pinstripe
+                    # (No giant pale/pink slabs on the turret roof!)
+                    m_edge_sil = _math(nt, 'MULTIPLY',
+                                       _map_range(nt, abs_ny, 0.78, 0.81, 0.0, 1.0),
+                                       _map_range(nt, az, 0.74, 0.77, 0.0, 1.0))
+                    m_lower_sil = _math(nt, 'MULTIPLY',
+                                        _map_range(nt, az, 0.660, 0.668, 0.0, 1.0),
+                                        _map_range(nt, az, 0.692, 0.700, 1.0, 0.0))
+                    m_sec = _math(nt, 'MAXIMUM', m_edge_sil, m_lower_sil)
+                    # Razor-sharp crimson pinstripe hugging lower turret seam & outer roof rail
+                    acc1 = _math(nt, 'MULTIPLY',
+                                 _map_range(nt, az, 0.642, 0.648, 0.0, 1.0),
+                                 _map_range(nt, az, 0.656, 0.662, 1.0, 0.0))
+                    acc2 = _math(nt, 'MULTIPLY',
+                                 _math(nt, 'MULTIPLY',
+                                       _map_range(nt, abs_ny, 0.755, 0.766, 0.0, 1.0),
+                                       _map_range(nt, abs_ny, 0.774, 0.785, 1.0, 0.0)),
+                                 _map_range(nt, az, 0.73, 0.76, 0.0, 1.0))
+                    m_acc = _math(nt, 'MAXIMUM', acc1, acc2)
+                    m_met = _math(nt, 'MULTIPLY',
+                                  _map_range(nt, az, 0.702, 0.708, 0.0, 1.0),
+                                  _map_range(nt, az, 0.714, 0.720, 1.0, 0.0))
+                    m_drk = _map_range(nt, az, 0.56, 0.60, 1.0, 0.0)
+                elif "kate" in part_role or "usmc" in part_role:
+                    # Stealth tactical dark obsidian & charcoal stowage/spare-wheel/boxes (ZERO bright white clutter)
+                    m_sec = _map_range(nt, az, 2.0, 2.1, 0.0, 1.0)
+                    m_acc = _math(nt, 'MULTIPLY',
+                                  _map_range(nt, az, 0.855, 0.862, 0.0, 1.0),
+                                  _map_range(nt, az, 0.870, 0.877, 1.0, 0.0))
+                    m_met = _map_range(nt, az, 2.0, 2.1, 0.0, 1.0)
+                    m_drk = _map_range(nt, az, 0.76, 0.84, 1.0, 0.0)
+                else:
+                    # Hull body & side-skirt add-on armor: deep obsidian base + razor-sharp ice-silver upper fender bevels + crimson/platinum rails
+                    m_fender_sil = _math(nt, 'MULTIPLY',
+                                         _map_range(nt, abs_ny, 0.85, 0.88, 0.0, 1.0),
+                                         _map_range(nt, az, 0.49, 0.52, 0.0, 1.0))
+                    diag_b = _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 0.55), _math(nt, 'MULTIPLY', az, 0.75))
+                    m_diag_sil = _math(nt, 'MULTIPLY',
+                                       _map_range(nt, diag_b, 0.80, 0.812, 0.0, 1.0),
+                                       _map_range(nt, diag_b, 0.835, 0.847, 1.0, 0.0))
+                    m_sec = _math(nt, 'MAXIMUM', m_fender_sil, m_diag_sil)
+                    acc1 = _math(nt, 'MULTIPLY',
+                                 _map_range(nt, diag_b, 0.785, 0.793, 0.0, 1.0),
+                                 _map_range(nt, diag_b, 0.800, 0.808, 1.0, 0.0))
+                    acc2 = _math(nt, 'MULTIPLY',
+                                 _map_range(nt, az, 0.470, 0.478, 0.0, 1.0),
+                                 _map_range(nt, az, 0.490, 0.498, 1.0, 0.0))
+                    m_acc = _math(nt, 'MAXIMUM', acc1, acc2)
+                    m_met = _math(nt, 'MULTIPLY',
+                                  _math(nt, 'MULTIPLY',
+                                        _map_range(nt, az, 0.225, 0.233, 0.0, 1.0),
+                                        _map_range(nt, az, 0.244, 0.252, 1.0, 0.0)),
+                                  _map_range(nt, abs_ny, 0.78, 0.84, 0.0, 1.0))
+                    m_drk = _map_range(nt, az, 0.19, 0.22, 1.0, 0.0)
+            elif pattern == "baroque_silver_livery":
+                # Bright multi-tone Baroque silver livery (designed for in-game War Thunder daylight clarity):
+                # Ice-silver white primary (~50%) + deep indigo-navy swept armor blocks (~25%) +
+                # cool mist-silver-blue intermediate panels (~15%) + crimson & champagne-gold twin ceremonial piping (~10%).
+                z_m = sep_p.outputs['Z']
+                x_m = sep_p.outputs['X']
+                abs_y_m = _math(nt, 'ABSOLUTE', sep_p.outputs['Y'])
+                armor_z_max = min(mx.z, mn.z + 2.75)
+                az = _map_range(nt, z_m, mn.z, armor_z_max, 0.0, 1.0)
+                if part_role == "turret" or "turret" in part_role:
+                    # Bright ice-silver roof & sides + deep indigo lower turret collar & swept cheek base + mist-blue upper accent blocks
+                    sweep_t = _math(nt, 'SUBTRACT', az, _math(nt, 'MULTIPLY', nx, 0.18))
+                    m_sec = _map_range(nt, sweep_t, 0.545, 0.560, 1.0, 0.0)
+                    # Intermediate mist-silver-blue panel on outer roof rails & rear turret shoulders (rich 3-step tone!)
+                    m_drk = _math(nt, 'MULTIPLY',
+                                  _map_range(nt, abs_ny, 0.64, 0.68, 0.0, 1.0),
+                                  _map_range(nt, az, 0.72, 0.76, 0.0, 1.0))
+                    # Crisp crimson accent stripe hugging the white/indigo sweep seam
+                    acc1 = _math(nt, 'MULTIPLY',
+                                 _map_range(nt, sweep_t, 0.562, 0.569, 0.0, 1.0),
+                                 _map_range(nt, sweep_t, 0.584, 0.591, 1.0, 0.0))
+                    acc2 = _math(nt, 'MULTIPLY',
+                                 _math(nt, 'MULTIPLY',
+                                       _map_range(nt, abs_ny, 0.625, 0.635, 0.0, 1.0),
+                                       _map_range(nt, abs_ny, 0.642, 0.652, 1.0, 0.0)),
+                                 _map_range(nt, az, 0.72, 0.75, 0.0, 1.0))
+                    m_acc = _math(nt, 'MAXIMUM', acc1, acc2)
+                    # Fine champagne-gold baroque hairline bracketing the crimson stripe
+                    g1 = _math(nt, 'MULTIPLY',
+                               _map_range(nt, sweep_t, 0.553, 0.558, 0.0, 1.0),
+                               _map_range(nt, sweep_t, 0.563, 0.568, 1.0, 0.0))
+                    g2 = _math(nt, 'MULTIPLY',
+                               _map_range(nt, sweep_t, 0.592, 0.597, 0.0, 1.0),
+                               _map_range(nt, sweep_t, 0.602, 0.607, 1.0, 0.0))
+                    m_met = _math(nt, 'MAXIMUM', g1, g2)
+                elif "kate" in part_role or "usmc" in part_role:
+                    # Distinct multi-tone bright stowage: mist-blue boxes + deep indigo racks + ice-silver highlights + crimson straps
+                    m_drk = _map_range(nt, az, 0.74, 0.80, 0.0, 1.0)
+                    m_sec = _map_range(nt, az, 0.72, 0.76, 1.0, 0.0)
+                    m_acc = _math(nt, 'MULTIPLY',
+                                  _map_range(nt, az, 0.84, 0.85, 0.0, 1.0),
+                                  _map_range(nt, az, 0.868, 0.878, 1.0, 0.0))
+                    m_met = _math(nt, 'MULTIPLY',
+                                  _map_range(nt, az, 0.88, 0.888, 0.0, 1.0),
+                                  _map_range(nt, az, 0.896, 0.904, 1.0, 0.0))
+                else:
+                    # Hull body & side-skirt armor: bright ice-silver upper hull + deep indigo lower skirt hem & nose bevel +
+                    # mist-silver-blue intermediate diagonal panels + crimson & champagne-gold double rails!
+                    sweep_b = _math(nt, 'ADD', az, _math(nt, 'MULTIPLY', nx, 0.09))
+                    m_low_ind = _map_range(nt, sweep_b, 0.285, 0.300, 1.0, 0.0)
+                    m_nose_ind = _math(nt, 'MULTIPLY',
+                                       _map_range(nt, nx, 0.78, 0.80, 0.0, 1.0),
+                                       _map_range(nt, az, 0.45, 0.48, 1.0, 0.0))
+                    m_sec = _math(nt, 'MAXIMUM', m_low_ind, m_nose_ind)
+                    # Intermediate cool mist-silver-blue panels along outer top fenders & rear shoulder
+                    m_fend_mist = _math(nt, 'MULTIPLY',
+                                        _map_range(nt, abs_ny, 0.76, 0.79, 0.0, 1.0),
+                                        _map_range(nt, az, 0.46, 0.49, 0.0, 1.0))
+                    m_rear_mist = _math(nt, 'MULTIPLY',
+                                        _map_range(nt, nx, 0.16, 0.19, 1.0, 0.0),
+                                        _map_range(nt, az, 0.32, 0.36, 0.0, 1.0))
+                    m_drk = _math(nt, 'MAXIMUM', m_fend_mist, m_rear_mist)
+                    # Crisp crimson accent pinstripe along the skirt sweep & upper fender crease
+                    acc1 = _math(nt, 'MULTIPLY',
+                                 _map_range(nt, sweep_b, 0.304, 0.311, 0.0, 1.0),
+                                 _map_range(nt, sweep_b, 0.326, 0.333, 1.0, 0.0))
+                    acc2 = _math(nt, 'MULTIPLY',
+                                 _math(nt, 'MULTIPLY',
+                                       _map_range(nt, abs_ny, 0.742, 0.752, 0.0, 1.0),
+                                       _map_range(nt, abs_ny, 0.762, 0.772, 1.0, 0.0)),
+                                 _map_range(nt, az, 0.45, 0.48, 0.0, 1.0))
+                    m_acc = _math(nt, 'MAXIMUM', acc1, acc2)
+                    # Champagne-gold ceremonial piping along skirt seam & lower hem
+                    g1 = _math(nt, 'MULTIPLY',
+                               _map_range(nt, sweep_b, 0.295, 0.300, 0.0, 1.0),
+                               _map_range(nt, sweep_b, 0.305, 0.310, 1.0, 0.0))
+                    g2 = _math(nt, 'MULTIPLY',
+                               _map_range(nt, az, 0.215, 0.222, 0.0, 1.0),
+                               _map_range(nt, az, 0.232, 0.239, 1.0, 0.0))
+                    m_met = _math(nt, 'MAXIMUM', g1, g2)
+            elif pattern == "dual_lr_split":
+                # Ceremonial Left (primary_base / deep navy) vs Right (secondary_panel / ice white) dual-side split
+                # with crisp trim_highlight ceremonial centerline divider & dark lower hull/shared roadwheel guard.
+                # Center spine gold divider: |Y| <= 0.028m
+                abs_y_m = _math(nt, 'ABSOLUTE', sep_p.outputs['Y'])
+                m_spine = _map_range(nt, abs_y_m, 0.020, 0.030, 1.0, 0.0)
+                # Right side (Y < 0): m_right_half = 1, Left side (Y > 0): 0
+                m_right_half = _map_range(nt, sep_p.outputs['Y'], -0.012, 0.012, 1.0, 0.0)
+                # Diagonal ceremonial accent stripe on both sides
+                diag = _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 0.70), _math(nt, 'MULTIPLY', nz, 0.65))
+                m_diag_line = _math(nt, 'MULTIPLY',
+                                    _map_range(nt, diag, 0.638, 0.643, 0.0, 1.0),
+                                    _map_range(nt, diag, 0.650, 0.655, 1.0, 0.0))
+                m_diag_band = _map_range(nt, diag, 0.642, 0.652, 0.0, 1.0)
+                # Keep lower roadwheel/shared skirt zone (Z < 0.88m on ground body) clean dark_frame
+                m_low_wheel = _map_range(nt, sep_p.outputs['Z'], mn.z + 0.80, mn.z + 0.86, 1.0, 0.0) if part_role == "body" else _map_range(nt, nz, 0.12, 0.16, 1.0, 0.0)
+                m_sec = m_right_half
+                m_drk = m_low_wheel
+                m_acc = m_diag_line
+                m_met = m_spine
             elif pattern == "geometric_split":
                 diag = _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 0.72), _math(nt, 'MULTIPLY', nz, 0.65))
                 m_sec = _map_range(nt, diag, 0.64, 0.650, 0.0, 1.0)
@@ -697,7 +955,7 @@ def _run_blender_inner(args):
                               _map_range(nt, nz, 0.26, 0.27, 0.0, 1.0),
                               _map_range(nt, nz, 0.285, 0.295, 1.0, 0.0))
                 m_drk = low_hull_drk
-            m_met = _map_range(nt, nz, 0.01, 0.02, 0.0, 0.0)  # zero default; wheels/edge add metal
+            m_met = _map_range(nt, nz, 0.01, 0.02, 0.0, 0.0) if pattern not in ("dual_lr_split", "ceremonial_livery", "obsidian_ceremonial", "baroque_silver_livery") else m_met
 
         # Radial wheels for ground body
         r_min, w_meta = _build_wheel_rmin(nt, sep_p) if (not is_air and part_role == "body" and wheels) else (None, None)
@@ -836,7 +1094,14 @@ def _run_blender_inner(args):
         placement = str(dec.get("placement") or ("safe_circle" if pdec["is_circle"] else "safe_rect")).lower()
         fit_mode = str(dec.get("fit") or "contain").lower()
 
-        if zi:
+        if dec.get("custom_frame"):
+            cf = dec["custom_frame"]
+            t_u = tuple(cf["t_u"])
+            t_v = tuple(cf["t_v"])
+            n_proj = tuple(cf["n_proj"])
+            n_dot_min = float(dec.get("normal_min", cf.get("n_dot_min", 0.65)))
+            depth_range = cf.get("depth_range")
+        elif zi:
             t_u = tuple(zi["frame"]["t_u"])
             t_v = tuple(zi["frame"]["t_v"])
             n_proj = tuple(zi["frame"]["n_proj"])
@@ -987,6 +1252,7 @@ def _run_blender_inner(args):
             "placement": placement,
             "z_order": int(dec.get("z_order", 10 + idx)),
             "allow_uv_conflict": bool(dec.get("allow_uv_conflict", False)),
+            "allow_lr_mirror": bool(dec.get("allow_lr_mirror", False)),
             "bounds_uv_m": [round(u0, 4), round(u1, 4), round(v0, 4), round(v1, 4)],
             "baked_c": str(out_c),
             "baked_m": str(out_m),
