@@ -21,7 +21,7 @@ Thank you for your interest in contributing to `wt-custom-skin`!
 
 - **Classic DX9 `A8R8G8B8` Only**: Never export `DX10` extended-header DDS (`BC7` etc.) for War Thunder `UserSkins`. Always use `wt_skin_toolkit.write_dx9_dds()`.
 - **Zero Hardcoded Personal Paths**: All paths (War Thunder, Blender, `wt-unpack`, work directory) must resolve through `scripts/wt_env.py`.
-- **Clean-Room MIT Licensing**: This repository is MIT-licensed. Do **not** copy GPL/AGPL or proprietary code from third-party projects into this repository.
+- **Clean-Room Apache-2.0 Licensing**: This repository is licensed under Apache-2.0. Do **not** copy GPL/AGPL or proprietary code from third-party projects into this repository.
 - **Zero Game Assets or Copyrighted Artwork**: Never commit unpacked `.grp`, `.dds`, `.gltf`, `.bin`, `.blend`, or copyrighted reference artwork into Git.
 - **UserSkins Hygiene**: Preview renders, concept boards, `qc_report.json`, and `delivery_receipt.json` must remain in the workspace directory—never inside `UserSkins/<skin>/`.
 

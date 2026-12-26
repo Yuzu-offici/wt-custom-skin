@@ -15,7 +15,7 @@ $SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
 
-$Items = @("plugin.json", "README.md", "LICENSE", "config.example.json", "docs", "assets", "rules", "skills")
+$Items = @("plugin.json", "README.md", "LICENSE", "NOTICE", "config.example.json", "docs", "assets", "rules", "skills")
 foreach ($item in $Items) {
   $src = Join-Path $SourceDir $item
   $dst = Join-Path $TargetDir $item

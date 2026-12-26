@@ -1,6 +1,6 @@
 """
 War Thunder 4-View Pixel <-> UV & 3D World Coordinate Lookup Cache (wt_uv_lookup.py).
-Pure Python / NumPy / Blender 1-sample AOV implementation (MIT License).
+Pure Python / NumPy / Blender 1-sample AOV implementation (Apache-2.0 License).
 
 Capabilities:
   1. `build`: One-time fast Blender pass (1-sample nearest-neighbor Emission) that bakes

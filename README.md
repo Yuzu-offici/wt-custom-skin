@@ -122,6 +122,7 @@ wt-custom-skin/
 ├── plugin.json
 ├── README.md
 ├── LICENSE
+├── NOTICE
 ├── .gitignore
 ├── config.example.json
 ├── install.ps1
@@ -155,5 +156,5 @@ wt-custom-skin/
 
 ## License & Legal Notice
 
-- Plugin source code and documentation are released under the **MIT License** ([LICENSE](./LICENSE)).
+- Plugin source code and documentation are released under the **Apache License 2.0** ([LICENSE](./LICENSE) / [NOTICE](./NOTICE)). *(Historical releases up to `v1.7.2` remain available under their original MIT License.)*
 - This repository contains **no** copyrighted game assets, unpacked models, textures, or third-party character artwork. War Thunder is a trademark of Gaijin Entertainment.

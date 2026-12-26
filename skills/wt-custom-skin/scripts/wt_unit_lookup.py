@@ -1,6 +1,6 @@
 """
 War Thunder Bilingual Vehicle Unit Lookup & Model Resolver (wt_unit_lookup.py).
-Pure Python + wt-unpack implementation (MIT License).
+Pure Python + wt-unpack implementation (Apache-2.0 License).
 
 Resolves Chinese / English display names or partial IDs (e.g. "苏-39", "Su-39",
 "96B", "T-80UD", "M1A1 HC", "大和") directly from the local War Thunder client's
