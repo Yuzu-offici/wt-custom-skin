@@ -335,6 +335,13 @@ def _assign_engineering_palette(clusters, dna):
         secondary_rgb = hsv_deg_to_rgb((primary["h"] + 16.0) % 360.0, min(0.65, primary["s"] + 0.12), sec_v)
 
     # 4) Accent Stripe (high-chroma focal highlight / pinstripe / wheel rim lip)
+    # Dark-base contrast guard (verified on WT Live C3/D1/A3): if primary_base is dark (V < 0.28),
+    # guarantee secondary_panel or accent_stripe has crisp bright separation (V >= 0.72) so the vehicle never looks flat/muddy.
+    if primary["v"] < 0.28:
+        sh, ss, sv = rgb_to_hsv_deg(secondary_rgb)
+        if sv < 0.58:
+            secondary_rgb = hsv_deg_to_rgb(sh, min(0.28, ss), max(0.76, sv + 0.42))
+
     acc_cands = []
     for c in clusters:
         d_p = lab_distance(c["rgb"], primary["rgb"])
@@ -352,8 +359,9 @@ def _assign_engineering_palette(clusters, dna):
     if acc_cands:
         accent_rgb = max(acc_cands, key=lambda x: x[0])[1]["rgb"]
         ah, as_, av = rgb_to_hsv_deg(accent_rgb)
-        if av < 0.56:
-            accent_rgb = hsv_deg_to_rgb(ah, min(0.85, max(0.38, as_)), 0.66)
+        min_acc_v = 0.74 if primary["v"] < 0.28 else 0.56
+        if av < min_acc_v:
+            accent_rgb = hsv_deg_to_rgb(ah, min(0.85, max(0.38, as_)), max(min_acc_v, 0.66))
         elif as_ < 0.25 and dna["mean_saturation"] > 0.16:
             accent_rgb = hsv_deg_to_rgb(ah, min(0.62, as_ + 0.25), max(0.68, av))
     else:

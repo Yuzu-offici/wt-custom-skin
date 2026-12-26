@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -65,9 +66,10 @@ def _find_grp_archive(game_dir, unit_id, vehicle_type):
 
 
 def _run_outer(args):
+    t0 = time.time()
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from wt_env import resolve_env
-    from wt_skin_toolkit import parse_template_blk
+    from wt_skin_toolkit import parse_template_blk, run_subprocess_logged
 
     env = resolve_env(
         game_dir=args.game_dir,
@@ -108,25 +110,29 @@ def _run_outer(args):
             blk_cand = blks[0] if blks else None
         if blk_cand and blk_cand.is_file():
             template_info = parse_template_blk(str(blk_cand))
-            print(f"PARSED OFFICIAL TEMPLATE BLK: {blk_cand.name} "
-                  f"(prefix={template_info['airframe_from_prefix']}, suffix=_{template_info['albedo_suffix']}, stores={len(template_info['store_prefixes'])})")
+            if not args.brief:
+                print(f"PARSED OFFICIAL TEMPLATE BLK: {blk_cand.name} "
+                      f"(prefix={template_info['airframe_from_prefix']}, suffix=_{template_info['albedo_suffix']}, stores={len(template_info['store_prefixes'])})")
 
     gltf_path = model_dir / f"{model_name}.gltf"
+    unpack_log = bake_dir / "_logs" / "prep_unpack.log"
     if not args.skip_unpack:
         if not wt_unpack or not os.path.isfile(wt_unpack):
             raise SystemExit("ERROR: wt-unpack binary not found. Pass --wt-unpack-exe or --skip-unpack.")
         grp_path = args.grp if (args.grp and os.path.isfile(args.grp)) else _find_grp_archive(game_dir, unit_id, args.vehicle_type)
         if not grp_path:
             raise SystemExit(f"ERROR: No .grp archive matching '{unit_id}' found under {game_dir}\\content (use --grp to specify manually)")
-        print(f"UNPACKING: {grp_path} -> model='{model_name}'")
+        if not args.brief:
+            print(f"UNPACKING: {grp_path} -> model='{model_name}'")
         cmd = [wt_unpack, "model", "--game", game_dir, "--lod", str(args.lod), "-o", str(model_dir), grp_path, model_name]
-        res = subprocess.run(cmd, check=False)
+        res = run_subprocess_logged(cmd, log_path=str(unpack_log), brief=args.brief)
         if res.returncode != 0:
             raise SystemExit(f"ERROR: wt-unpack failed with code {res.returncode}")
 
         for png in model_dir.glob("*.png"):
             shutil.copy2(png, raw_dir / png.name)
-        print(f"ARCHIVED RAW TEXTURES -> {raw_dir}")
+        if not args.brief:
+            print(f"ARCHIVED RAW TEXTURES -> {raw_dir}")
 
     if not gltf_path.is_file():
         gltfs = list(model_dir.glob("*.gltf"))
@@ -154,11 +160,29 @@ def _run_outer(args):
     if args.skip_ao:
         b_cmd.append("--skip-ao")
 
-    print("LAUNCHING BLENDER 3D DIAGNOSTIC & PRE-BAKE...")
-    res = subprocess.run(b_cmd, check=False)
+    prep_log = bake_dir / "_logs" / "prep_blender.log"
+    if not args.brief:
+        print("LAUNCHING BLENDER 3D DIAGNOSTIC & PRE-BAKE...")
+    res = run_subprocess_logged(b_cmd, log_path=str(prep_log), brief=args.brief)
     if res.returncode != 0:
         raise SystemExit(f"ERROR: Blender inner stage exited with code {res.returncode}")
-    print(f"PREP_COMPLETE :: profile={profile_json}")
+    elapsed = round(time.time() - t0, 2)
+    if args.brief:
+        prof = json.loads(profile_json.read_text(encoding="utf-8-sig"))
+        sz_summary = {
+            zn: {"target": zi["target"], "area_m2": zi["valid_area_m2"], "r_max": zi["safe_circle"]["max_radius"]}
+            for zn, zi in (prof.get("safe_zones") or {}).items()
+        }
+        print(json.dumps({
+            "ok": True, "step": "prep", "unit_id": unit_id, "vehicle_type": args.vehicle_type,
+            "elapsed_s": elapsed, "gpu": prof.get("gpu_backend"),
+            "wheels": len(prof.get("detected_wheels") or []),
+            "safe_zones": sz_summary,
+            "profile": str(profile_json),
+            "log": str(prep_log),
+        }, ensure_ascii=False))
+    else:
+        print(f"PREP_COMPLETE ({elapsed}s) :: profile={profile_json}")
 
 
 def _run_blender_inner(args):
@@ -1202,6 +1226,7 @@ def main():
     ap.add_argument("--skip-unpack", action="store_true")
     ap.add_argument("--skip-ao", action="store_true")
     ap.add_argument("--ao-samples", type=int, default=24)
+    ap.add_argument("--brief", action="store_true", help="Compact JSON receipt mode (redirects verbose Blender/wt-unpack logs to _logs/)")
     ap.add_argument("--gltf", default=None)
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--profile", default=None)

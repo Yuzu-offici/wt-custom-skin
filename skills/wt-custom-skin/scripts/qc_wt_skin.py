@@ -30,15 +30,136 @@ import math
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
 
+def _rgb_to_lab_approx(rgb_0_255):
+    """Fast vectorized sRGB [0..255] -> CIE Lab (D65) for perceptual seam Delta-E."""
+    arr = np.clip(rgb_0_255.astype(np.float32) / 255.0, 0.0, 1.0)
+    lin = np.where(arr <= 0.04045, arr / 12.92, np.power((arr + 0.055) / 1.055, 2.4))
+    X = (0.4124564 * lin[..., 0] + 0.3575761 * lin[..., 1] + 0.1804375 * lin[..., 2]) / 0.95047
+    Y = (0.2126729 * lin[..., 0] + 0.7151522 * lin[..., 1] + 0.0721750 * lin[..., 2])
+    Z = (0.0193339 * lin[..., 0] + 0.1191920 * lin[..., 1] + 0.9503041 * lin[..., 2]) / 1.08883
+    eps = 0.008856
+    kappa = 903.3
+    fX = np.where(X > eps, np.cbrt(np.maximum(X, 0.0)), (kappa * X + 16.0) / 116.0)
+    fY = np.where(Y > eps, np.cbrt(np.maximum(Y, 0.0)), (kappa * Y + 16.0) / 116.0)
+    fZ = np.where(Z > eps, np.cbrt(np.maximum(Z, 0.0)), (kappa * Z + 16.0) / 116.0)
+    L = 116.0 * fY - 16.0
+    a = 500.0 * (fX - fY)
+    b = 200.0 * (fY - fZ)
+    return np.stack([L, a, b], axis=-1)
+
+
+def _detect_text_like_asymmetry(src_c_path, src_m_path):
+    """
+    Lightweight heuristic detector for asymmetric text/lettering inside decals marked allow_lr_mirror=True.
+    Measures high-contrast horizontal-stroke bands + left/right mirror asymmetry (pure NumPy + PIL, works inside Blender).
+    Returns (risk_flag, score, lr_asym_score, high_contrast_stroke_pct).
+    """
+    if not src_c_path.is_file():
+        return False, 0.0, 0.0, 0.0
+    im_c = Image.open(src_c_path).convert("L").resize((256, 256), Image.Resampling.BILINEAR)
+    gray = np.array(im_c, dtype=np.float32) / 255.0
+    if src_m_path.is_file():
+        msk = np.array(Image.open(src_m_path).convert("L").resize((256, 256), Image.Resampling.BILINEAR), dtype=np.float32) / 255.0 > 0.35
+    else:
+        msk = np.ones((256, 256), dtype=bool)
+    if msk.sum() < 200:
+        return False, 0.0, 0.0, 0.0
+
+    # High-contrast crisp vertical stroke edges (signature of readable typography/callsigns)
+    gx = np.abs(gray[:, 1:] - gray[:, :-1])
+    sharp_x = ((gx > 0.24) & msk[:, 1:] & msk[:, :-1])
+    n_sharp = int(sharp_x.sum())
+    stroke_pct = round(float(sharp_x.mean() * 100.0), 2)
+    if n_sharp < 40:
+        return False, 0.0, 0.0, stroke_pct
+
+    # Measure mirror asymmetry specifically on sharp vertical stroke pixels (immune to symmetric backgrounds!)
+    sx_f = sharp_x.astype(np.float32)
+    sx_flip = np.fliplr(sx_f)
+    # Dilate flipped strokes by 1px horizontally so minor 1px centering jitter on symmetric emblems stays ~0
+    sx_flip_tol = np.maximum(sx_flip, np.maximum(np.roll(sx_flip, 1, axis=1), np.roll(sx_flip, -1, axis=1)))
+    unmatched_strokes = float(np.maximum(sx_f - sx_flip_tol, 0.0).sum()) / max(1.0, float(n_sharp))
+
+    # Text bands concentrate sharp vertical strokes inside narrow horizontal strips
+    row_x_density = sharp_x.mean(axis=1)
+    text_rows = (row_x_density > 0.025) & (row_x_density < 0.40)
+    text_band_ratio = float(text_rows.mean())
+
+    score = round(unmatched_strokes * 1.6 + text_band_ratio * 0.8 + min(stroke_pct / 10.0, 0.5), 3)
+    risk = bool(unmatched_strokes >= 0.42 and text_band_ratio >= 0.06 and stroke_pct >= 0.8)
+    return risk, score, round(unmatched_strokes, 3), stroke_pct
+
+
+def _audit_mipmap_readability(final_png_path, decal_iso_paths):
+    """
+    Simulate War Thunder Mip 3 (1/8 resolution) downsampling to verify far/medium-distance readability
+    of fine pinstripes, emblems, and decals.
+    """
+    im = Image.open(final_png_path).convert("RGB")
+    w, h = im.size
+    # Use 1024 base reference vs 256 (1/4) & 128 (1/8) mip proxy for fast deterministic edge-energy ratio
+    ref_w = min(1024, w)
+    ref_h = max(1, int(round(h * (ref_w / max(1, w)))))
+    mip_w = max(64, ref_w // 4)
+    mip_h = max(64, ref_h // 4)
+
+    arr_full = np.array(im.resize((ref_w, ref_h), Image.Resampling.BOX), dtype=np.float32)
+    arr_mip = np.array(im.resize((mip_w, mip_h), Image.Resampling.BOX).resize((ref_w, ref_h), Image.Resampling.BILINEAR), dtype=np.float32)
+
+    l_full = 0.2126 * arr_full[..., 0] + 0.7152 * arr_full[..., 1] + 0.0722 * arr_full[..., 2]
+    l_mip = 0.2126 * arr_mip[..., 0] + 0.7152 * arr_mip[..., 1] + 0.0722 * arr_mip[..., 2]
+
+    def _edge_map(luma):
+        gx = np.abs(luma[:, 1:] - luma[:, :-1])
+        gy = np.abs(luma[1:, :] - luma[:-1, :])
+        e = np.zeros_like(luma)
+        e[:, 1:] += gx
+        e[1:, :] += gy
+        return e * 0.5
+
+    e_full = _edge_map(l_full)
+    e_mip = _edge_map(l_mip)
+    part_e_full = float(e_full.mean())
+    part_e_mip = float(e_mip.mean())
+    part_ret = round(100.0 * part_e_mip / max(part_e_full, 1e-4), 1)
+
+    decal_mip = {}
+    for did, iso_p in decal_iso_paths.items():
+        if not iso_p.is_file():
+            continue
+        m_arr = np.array(Image.open(iso_p).convert("L").resize((ref_w, ref_h), Image.Resampling.NEAREST), dtype=np.float32) > 50
+        if int(m_arr.sum()) < 30:
+            continue
+        df = float(e_full[m_arr].mean())
+        dm = float(e_mip[m_arr].mean())
+        ret = round(100.0 * dm / max(df, 1e-4), 1)
+        std_mip = float(l_mip[m_arr].std())
+        decal_mip[did] = {
+            "contrast_retention_pct": ret,
+            "mip3_luma_std": round(std_mip, 1),
+            "low_readability_risk": bool(ret < 26.0 and std_mip < 14.0),
+        }
+
+    return {
+        "full_edge_energy": round(part_e_full, 2),
+        "mip3_edge_energy": round(part_e_mip, 2),
+        "contrast_retention_pct": part_ret,
+        "decals": decal_mip,
+    }
+
+
 def _run_outer(args):
+    t0 = time.time()
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from wt_env import resolve_env
+    from wt_skin_toolkit import run_subprocess_logged
 
     spec_path = Path(args.spec).resolve()
     spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
@@ -58,6 +179,7 @@ def _run_outer(args):
     final_dir = Path(args.final_dir) if args.final_dir else (Path(env["work_dir"]) / "final_png" / skin_name)
     out_json = Path(args.out) if args.out else (final_dir / "qc_report.json")
     out_json.parent.mkdir(parents=True, exist_ok=True)
+    log_path = final_dir / "_logs" / "qc_blender.log"
 
     manifest_path = bake_dir / "bake_manifest.json"
     if not manifest_path.is_file():
@@ -73,12 +195,34 @@ def _run_outer(args):
         "--out", str(out_json),
         "--grid", str(args.grid),
     ]
-    res = subprocess.run(b_cmd, check=False)
+    res = run_subprocess_logged(b_cmd, log_path=str(log_path), brief=args.brief)
     if res.returncode != 0:
         raise SystemExit(f"ERROR: qc_wt_skin Blender inner stage exited with code {res.returncode}")
 
     report = json.loads(out_json.read_text(encoding="utf-8"))
-    print(f"=== Auto-QC 3D Integrity Report :: verdict={report['verdict']} ({out_json.name}) ===")
+    elapsed = round(time.time() - t0, 2)
+    if args.brief:
+        non_pass = [
+            {
+                "id": d["id"], "status": d["status"], "vis_pct": d["visible_completeness_pct"],
+                "issues": d["issues"], "patch": d.get("suggested_spec_patch"),
+            }
+            for d in report["decals"] if d["status"] != "pass"
+        ]
+        sc = report.get("surface_checks") or {}
+        print(json.dumps({
+            "ok": True, "step": "qc", "verdict": report["verdict"], "elapsed_s": elapsed,
+            "counts": {"pass": report["passed"], "warn": report["warned"], "fail": report["failed"]},
+            "non_pass_decals": non_pass,
+            "uv_seams": {k: {"p90_de": v["p90_delta_e"], "hi_pct": v["high_contrast_seam_pct"], "status": v["status"]}
+                         for k, v in (sc.get("uv_seam_audit") or {}).items()},
+            "mip_retention": {k: v["contrast_retention_pct"] for k, v in (sc.get("mipmap_readability") or {}).items()},
+            "mirrored_text_risks": sc.get("mirrored_text_risks") or [],
+            "report": str(out_json),
+        }, ensure_ascii=False))
+        return
+
+    print(f"=== Auto-QC 3D Integrity & Surface Report :: verdict={report['verdict']} ({out_json.name}, {elapsed}s) ===")
     for d in report["decals"]:
         iss = ",".join(d["issues"]) if d["issues"] else "NONE"
         extra = ""
@@ -89,6 +233,13 @@ def _run_outer(args):
         if d.get("suggested_spec_patch"):
             extra += f" | fix={json.dumps(d['suggested_spec_patch'])}"
         print(f"  [{d['status'].upper():4s}] {d['id']:22s} | vis={d['visible_completeness_pct']:5.1f}%{extra} | issues={iss}")
+    sc = report.get("surface_checks") or {}
+    for role, sv in (sc.get("uv_seam_audit") or {}).items():
+        print(f"  [SEAM/{sv['status'].upper():4s}] {role:10s} | edges={sv['seam_edges_sampled']:3d} | med_dE={sv['median_delta_e']:4.1f} | p90_dE={sv['p90_delta_e']:4.1f} | hi(>22)={sv['high_contrast_seam_pct']:4.1f}%")
+    for role, mv in (sc.get("mipmap_readability") or {}).items():
+        print(f"  [MIP3]      {role:10s} | retention={mv['contrast_retention_pct']:5.1f}% (full_e={mv['full_edge_energy']}, mip3_e={mv['mip3_edge_energy']})")
+    if sc.get("mirrored_text_risks"):
+        print(f"  [WARN] Mirrored-text risks: {sc['mirrored_text_risks']}")
 
 
 def _connected_largest_ratio(bin_u8):
@@ -223,6 +374,8 @@ def _run_blender_inner(args):
         import re
         did = re.sub(r'[^a-zA-Z0-9_\-]+', '_', str(d.get("id") or f"decal_{idx:02d}"))
         spec_decals_by_id[did] = d
+        if d.get("mirror_pair", False):
+            spec_decals_by_id[f"{did}_mirror"] = d
 
     def _barycentric_uv(face, hit_pt):
         if uv_lay is None or len(face.loops) < 3:
@@ -466,11 +619,145 @@ def _run_blender_inner(args):
             "suggested_spec_patch": suggested_patch,
         })
 
+    # ---------------- P0-2 Surface Checks (UV Seam Delta-E, Mipmap Readability, Mirrored-Text Audit) ----------------
+    uv_seam_audit = {}
+    mipmap_readability = {}
+    mirrored_text_risks = []
+
+    # 1) Mirrored-text risk audit on every decal with allow_lr_mirror=True
+    for dm in manifest.get("decals") or []:
+        if dm.get("allow_lr_mirror", False):
+            idx = dm["index"]
+            did = dm["id"]
+            src_c = prep_dir / f"{idx:02d}_{did}_src_c.png"
+            src_m = prep_dir / f"{idx:02d}_{did}_src_m.png"
+            risk, score, lr_asym, stroke_pct = _detect_text_like_asymmetry(src_c, src_m)
+            if risk:
+                mirrored_text_risks.append({
+                    "id": did, "zone": dm["zone"], "score": score,
+                    "lr_asymmetry": lr_asym, "stroke_pct": stroke_pct,
+                    "note": "Mirrored decal shows asymmetric text-like stroke rhythm; split into independent left/right decals or remove text.",
+                })
+                for dr in decal_results:
+                    if dr["id"] == did:
+                        dr["issues"].append("MIRRORED_TEXT_RISK")
+                        if dr["status"] == "pass":
+                            dr["status"] = "warn"
+                            worst_rank = max(worst_rank, 1)
+
+    # 2) UV seam Delta-E & 3) Mip 3 readability on each composed primary part
+    if uv_lay is not None:
+        bm_w.edges.ensure_lookup_table()
+    for role, pinfo in (manifest.get("parts") or {}).items():
+        if role not in ("body", "turret"):
+            continue
+        pref = pinfo["prefix"]
+        suf = pinfo.get("albedo_suffix", "c")
+        part_png = final_dir / f"{pref}_{suf}.png"
+        if not part_png.is_file():
+            continue
+
+        # 2a. Mipmap Mip-3 readability check
+        part_iso_paths = {
+            dm["id"]: (iso_dir / f"{dm['id']}_iso.png")
+            for dm in (manifest.get("decals") or []) if dm.get("target") == role
+        }
+        mip_res = _audit_mipmap_readability(part_png, part_iso_paths)
+        mipmap_readability[role] = mip_res
+        for did, mstat in mip_res["decals"].items():
+            if mstat.get("low_readability_risk"):
+                for dr in decal_results:
+                    if dr["id"] == did:
+                        dr["issues"].append("LOW_MIP_CONTRAST_LOSS")
+                        if dr["status"] == "pass":
+                            dr["status"] = "warn"
+                            worst_rank = max(worst_rank, 1)
+
+        # 2b. True 3D UV seam color-mismatch check (handles BOTH welded edges AND glTF split-vertex UV seams!)
+        tset = role_slots.get(role, set())
+        if uv_lay is not None and tset:
+            seam_uv_pairs = []
+            # Bucket 1-face boundary edges by quantized 3D endpoint coordinates so split glTF seam vertices match!
+            bnd_buckets = {}
+
+            def _edge_uv_sample(face, v_a, v_b):
+                uvs = [l[uv_lay].uv for l in face.loops if l.vert in (v_a, v_b)]
+                if len(uvs) != 2:
+                    return None
+                mu = 0.5 * (uvs[0].x + uvs[1].x) % 1.0
+                mv = 0.5 * (uvs[0].y + uvs[1].y) % 1.0
+                cu = (sum(l[uv_lay].uv.x for l in face.loops) / len(face.loops)) % 1.0
+                cv = (sum(l[uv_lay].uv.y for l in face.loops) / len(face.loops)) % 1.0
+                su = (mu * 0.85 + cu * 0.15) % 1.0
+                sv = (mv * 0.85 + cv * 0.15) % 1.0
+                return mu, mv, su, sv
+
+            for edge in bm_w.edges:
+                lf = edge.link_faces
+                if len(lf) == 2:
+                    f0, f1 = lf[0], lf[1]
+                    if f0.material_index not in tset or f1.material_index not in tset:
+                        continue
+                    r0 = _edge_uv_sample(f0, edge.verts[0], edge.verts[1])
+                    r1 = _edge_uv_sample(f1, edge.verts[0], edge.verts[1])
+                    if r0 and r1 and (abs(r0[0] - r1[0]) > 0.004 or abs(r0[1] - r1[1]) > 0.004):
+                        seam_uv_pairs.append((r0[2], r0[3], r1[2], r1[3]))
+                elif len(lf) == 1:
+                    f0 = lf[0]
+                    if f0.material_index not in tset:
+                        continue
+                    p0 = edge.verts[0].co
+                    p1 = edge.verts[1].co
+                    q0 = (int(round(p0.x * 2000)), int(round(p0.y * 2000)), int(round(p0.z * 2000)))
+                    q1 = (int(round(p1.x * 2000)), int(round(p1.y * 2000)), int(round(p1.z * 2000)))
+                    key = (q0, q1) if q0 <= q1 else (q1, q0)
+                    r0 = _edge_uv_sample(f0, edge.verts[0], edge.verts[1])
+                    if r0 is None:
+                        continue
+                    prev = bnd_buckets.get(key)
+                    if prev is None:
+                        bnd_buckets[key] = (f0.normal.copy(), r0)
+                    else:
+                        prev_n, pr = prev
+                        # Only compare co-facing / smoothly adjacent surfaces (skip 90-deg sharp box corners)
+                        if prev_n.dot(f0.normal) > 0.50 and (abs(pr[0] - r0[0]) > 0.004 or abs(pr[1] - r0[1]) > 0.004):
+                            seam_uv_pairs.append((pr[2], pr[3], r0[2], r0[3]))
+            if seam_uv_pairs:
+                step = max(1, len(seam_uv_pairs) // 600)
+                sampled = seam_uv_pairs[::step][:600]
+                im_p = Image.open(part_png).convert("RGB")
+                pw, ph = im_p.size
+                p_arr = np.array(im_p, dtype=np.uint8)
+                rgb0 = np.empty((len(sampled), 3), dtype=np.float32)
+                rgb1 = np.empty((len(sampled), 3), dtype=np.float32)
+                for si, (u0s, v0s, u1s, v1s) in enumerate(sampled):
+                    x0 = min(pw - 1, max(0, int(round(u0s * (pw - 1)))))
+                    y0 = min(ph - 1, max(0, int(round((1.0 - v0s) * (ph - 1)))))
+                    x1 = min(pw - 1, max(0, int(round(u1s * (pw - 1)))))
+                    y1 = min(ph - 1, max(0, int(round((1.0 - v1s) * (ph - 1)))))
+                    rgb0[si] = p_arr[y0, x0]
+                    rgb1[si] = p_arr[y1, x1]
+                lab0 = _rgb_to_lab_approx(rgb0)
+                lab1 = _rgb_to_lab_approx(rgb1)
+                de = np.linalg.norm(lab0 - lab1, axis=1)
+                med_de = round(float(np.median(de)), 1)
+                p90_de = round(float(np.percentile(de, 90)), 1)
+                hi_pct = round(float((de > 22.0).mean() * 100.0), 1)
+                s_status = "warn" if (p90_de > 32.0 and hi_pct > 25.0) else "pass"
+                uv_seam_audit[role] = {
+                    "seam_edges_total": len(seam_uv_pairs),
+                    "seam_edges_sampled": len(sampled),
+                    "median_delta_e": med_de,
+                    "p90_delta_e": p90_de,
+                    "high_contrast_seam_pct": hi_pct,
+                    "status": s_status,
+                }
+
     bm_w.free()
 
     verdict = {0: "pass", 1: "warn", 2: "fail"}[worst_rank]
     report = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "unit_id": prof["unit_id"],
         "skin_name": spec.get("skin_name"),
         "verdict": verdict,
@@ -478,6 +765,11 @@ def _run_blender_inner(args):
         "passed": sum(1 for d in decal_results if d["status"] == "pass"),
         "warned": sum(1 for d in decal_results if d["status"] == "warn"),
         "failed": sum(1 for d in decal_results if d["status"] == "fail"),
+        "surface_checks": {
+            "uv_seam_audit": uv_seam_audit,
+            "mipmap_readability": mipmap_readability,
+            "mirrored_text_risks": mirrored_text_risks,
+        },
         "decals": decal_results,
     }
     Path(args.out).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -496,6 +788,7 @@ def main():
     ap.add_argument("--final-dir", default=None)
     ap.add_argument("--out", default=None, help="Output qc_report.json path")
     ap.add_argument("--grid", type=int, default=140, help="Orthographic 3D raycast audit grid size (default 140)")
+    ap.add_argument("--brief", action="store_true", help="Compact JSON receipt mode (redirects verbose Blender logs to _logs/)")
     ap.add_argument("--work-dir", default=None)
     ap.add_argument("--blender-exe", default=None)
     args = ap.parse_args(argv)

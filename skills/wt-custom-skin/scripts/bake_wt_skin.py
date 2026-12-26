@@ -27,10 +27,359 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+
+_MIRROR_ZONE_PAIRS = {
+    "left_side": "right_side",
+    "right_side": "left_side",
+    "turret_left": "turret_right",
+    "turret_right": "turret_left",
+    "tail_left": "tail_right",
+    "tail_right": "tail_left",
+    "fuselage_left": "fuselage_right",
+    "fuselage_right": "fuselage_left",
+    "top_wing_left": "top_wing_right",
+    "top_wing_right": "top_wing_left",
+}
+
+
+def _expand_mirror_pair_decals(raw_decals):
+    """
+    Expand decals with `mirror_pair: true` into two independent left/right decals using exact
+    right-handed tangent-plane symmetry (u -> -u, v -> v).
+    Smart flip_x default:
+      - `text` and `stencil_box` marks keep `mirror_flip_x=False` (forward readable on both flanks!)
+      - artwork / directional marks default to `mirror_flip_x=True` (face nose symmetrically on both flanks)
+    Explicit `mirror_flip_x` in the decal overrides the default.
+    """
+    out = []
+    for idx, dec in enumerate(raw_decals or []):
+        base = dict(dec)
+        out.append(base)
+        if not base.get("mirror_pair", False):
+            continue
+        z_low = str(base.get("zone") or "").lower()
+        opp_zone = _MIRROR_ZONE_PAIRS.get(z_low)
+        if not opp_zone:
+            continue
+
+        mir = dict(base)
+        mir["mirror_pair"] = False
+        mir["_mirrored_from"] = str(base.get("id") or f"decal_{idx:02d}")
+        mir["id"] = f"{mir['_mirrored_from']}_mirror"
+        mir["zone"] = opp_zone
+
+        shape = str(base.get("shape") or "soft_rect").lower()
+        mk = str((base.get("mark") or {}).get("kind") or base.get("mark_kind") or "").lower()
+        is_text_like = (shape == "text") or (shape == "mark" and mk == "stencil_box")
+        do_flip_x = bool(base["mirror_flip_x"]) if ("mirror_flip_x" in base and base["mirror_flip_x"] is not None) else (not is_text_like)
+
+        if do_flip_x:
+            mir["flip_x"] = not bool(base.get("flip_x", False))
+            if base.get("rotation_deg"):
+                mir["rotation_deg"] = -float(base["rotation_deg"])
+
+        if isinstance(base.get("bounds"), (list, tuple)) and len(base["bounds"]) == 4:
+            u0, u1, v0, v1 = [float(x) for x in base["bounds"]]
+            mir["bounds"] = [round(-u1, 5), round(-u0, 5), round(v0, 5), round(v1, 5)]
+        if isinstance(base.get("offset"), (list, tuple)) and len(base["offset"]) == 2:
+            du, dv = float(base["offset"][0]), float(base["offset"][1])
+            mir["offset"] = [round(-du, 5), round(dv, 5)]
+        if "z_order" in base:
+            mir["z_order"] = int(base["z_order"])
+        out.append(mir)
+    return out
+
+
+def _find_truetype_font(font_hint=None, size_px=120):
+    """Resolve crisp TrueType/OpenType font across Windows/Linux/macOS with graceful fallback."""
+    if font_hint and os.path.isfile(str(font_hint)):
+        try:
+            return ImageFont.truetype(str(font_hint), size_px)
+        except Exception:
+            pass
+    hint = str(font_hint or "bold").lower()
+    win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    cand_map = {
+        "mono":    ["consolab.ttf", "lucon.ttf", "courbd.ttf", "DejaVuSansMono-Bold.ttf"],
+        "stencil": ["STENCIL.TTF", "impact.ttf", "bahnschrift.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"],
+        "serif":   ["georgiab.ttf", "timesbd.ttf", "DejaVuSerif-Bold.ttf"],
+        "zh":      ["msyhbd.ttc", "simhei.ttf", "msyh.ttc", "NotoSansCJK-Bold.ttc"],
+        "sans":    ["bahnschrift.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"],
+        "bold":    ["bahnschrift.ttf", "arialbd.ttf", "segoeuib.ttf", "impact.ttf", "DejaVuSans-Bold.ttf"],
+    }
+    cands = list(cand_map.get(hint, cand_map["bold"])) + ["bahnschrift.ttf", "arialbd.ttf", "msyhbd.ttc", "DejaVuSans-Bold.ttf"]
+    search_dirs = [win_fonts, Path("/usr/share/fonts/truetype/dejavu"), Path("/System/Library/Fonts")]
+    for cname in cands:
+        for sd in search_dirs:
+            fp = sd / cname
+            if fp.is_file():
+                try:
+                    return ImageFont.truetype(str(fp), size_px)
+                except Exception:
+                    continue
+        try:
+            return ImageFont.truetype(cname, size_px)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def _chamfered_poly(x0, y0, x1, y1, cut):
+    c = max(0.0, min(float(cut), (x1 - x0) * 0.45, (y1 - y0) * 0.45))
+    if c < 1.0:
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    return [
+        (x0 + c, y0), (x1 - c, y0), (x1, y0 + c), (x1, y1 - c),
+        (x1 - c, y1), (x0 + c, y1), (x0, y1 - c), (x0, y0 + c),
+    ]
+
+
+def _render_vector_text_decal(dec, palette_rgb):
+    """
+    Declarative vector typography decal renderer (`shape: "text"`, zero external PNG required).
+    Supports multi-line text, tracking, stroke outline, and optional chamfered backing plate/border.
+    """
+    txt = str(dec.get("text") or dec.get("id") or "01")
+    lines = txt.splitlines() or [txt]
+    has_cjk = any(ord(ch) > 0x2E80 for ch in txt)
+    font_hint = dec.get("font") or ("zh" if has_cjk else "bold")
+    fg_col = _resolve_color_rgb(dec.get("text_color") or dec.get("color"), palette_rgb, palette_rgb["primary_base"])
+    stroke_w = int(dec.get("stroke_width", 0))
+    stroke_col = _resolve_color_rgb(dec.get("stroke_color"), palette_rgb, palette_rgb["dark_frame"]) if stroke_w > 0 else None
+    bg_col = _resolve_color_rgb(dec.get("bg_color"), palette_rgb, palette_rgb["dark_frame"]) if dec.get("bg_color") is not None else None
+    bg_alpha = int(round(max(0.0, min(1.0, float(dec.get("bg_alpha", 0.92)))) * 255))
+    bd_col = _resolve_color_rgb(dec.get("border_color"), palette_rgb, palette_rgb["accent_stripe"]) if dec.get("border_color") is not None else None
+    bd_w = int(dec.get("border_width", 10 if bd_col else 0))
+    tracking = float(dec.get("tracking", 0.06))
+    pad_frac = float(dec.get("pad", 0.14 if (bg_col or bd_col) else 0.08))
+
+    font_px = 220
+    font = _find_truetype_font(font_hint, font_px)
+    tmp_draw = ImageDraw.Draw(Image.new("RGBA", (16, 16), (0, 0, 0, 0)))
+
+    def _measure_line(s):
+        if not s:
+            return 0, font_px
+        tw = 0.0
+        mh = 0.0
+        trk_px = font_px * tracking
+        for ci, ch in enumerate(s):
+            bb = tmp_draw.textbbox((0, 0), ch, font=font, stroke_width=stroke_w)
+            cw = max(bb[2] - bb[0], font_px * 0.28 if ch == " " else 1)
+            ch_h = bb[3] - bb[1]
+            tw += cw + (trk_px if ci < len(s) - 1 else 0.0)
+            mh = max(mh, ch_h)
+        return int(math.ceil(tw)), max(int(math.ceil(mh)), int(font_px * 0.72))
+
+    line_metrics = [_measure_line(ln) for ln in lines]
+    max_lw = max(m[0] for m in line_metrics)
+    line_gap = int(font_px * 0.22)
+    tot_h = sum(m[1] for m in line_metrics) + line_gap * (len(lines) - 1)
+
+    pad_x = max(24, int(max_lw * pad_frac + bd_w * 2))
+    pad_y = max(24, int(tot_h * (pad_frac + 0.06) + bd_w * 2))
+    W = max(128, max_lw + pad_x * 2)
+    H = max(96, tot_h + pad_y * 2)
+
+    req_aspect = dec.get("aspect")
+    if req_aspect:
+        ra = max(0.2, min(12.0, float(req_aspect)))
+        cur_a = W / float(H)
+        if ra > cur_a:
+            W = int(round(H * ra))
+        else:
+            H = int(round(W / ra))
+
+    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    margin = max(6, int(min(W, H) * 0.03))
+    cut_px = float(dec.get("bg_cut", 0.14)) * min(W, H)
+
+    if bg_col is not None:
+        poly = _chamfered_poly(margin, margin, W - margin, H - margin, cut_px)
+        dr.polygon(poly, fill=(*bg_col, bg_alpha))
+    if bd_col is not None and bd_w > 0:
+        poly = _chamfered_poly(margin, margin, W - margin, H - margin, cut_px)
+        dr.line(poly + [poly[0]], fill=(*bd_col, 255), width=max(2, bd_w), joint="curve")
+
+    y_cur = (H - tot_h) * 0.5
+    trk_px = font_px * tracking
+    for ln, (lw, lh) in zip(lines, line_metrics):
+        x_cur = (W - lw) * 0.5
+        for ci, ch in enumerate(ln):
+            bb = dr.textbbox((0, 0), ch, font=font, stroke_width=stroke_w)
+            cw = max(bb[2] - bb[0], font_px * 0.28 if ch == " " else 1)
+            dr.text(
+                (x_cur - bb[0], y_cur - bb[1] + (lh - (bb[3] - bb[1])) * 0.5),
+                ch, font=font, fill=(*fg_col, 255),
+                stroke_width=stroke_w, stroke_fill=((*stroke_col, 255) if stroke_col else None),
+            )
+            x_cur += cw + (trk_px if ci < len(ln) - 1 else 0.0)
+        y_cur += lh + line_gap
+
+    # Scale cleanly to <= 1536px max dim
+    if max(W, H) > 1536:
+        sc = 1536.0 / max(W, H)
+        im = im.resize((max(32, int(round(W * sc))), max(32, int(round(H * sc)))), Image.Resampling.LANCZOS)
+    return im
+
+
+def _render_vector_mark_decal(dec, palette_rgb):
+    """
+    Declarative parametric military/tactical vector mark renderer (`shape: "mark"`, zero external PNG).
+    Supported kinds: plate | frame | chevron | arrow | hazard_band | bands | star | stencil_box | ticks
+    """
+    mk = dict(dec.get("mark") or {})
+    kind = str(mk.get("kind") or dec.get("mark_kind") or "frame").lower()
+    col1 = _resolve_color_rgb(mk.get("color") or dec.get("color"), palette_rgb, palette_rgb["accent_stripe"])
+    col2 = _resolve_color_rgb(mk.get("secondary_color") or dec.get("secondary_color"), palette_rgb, palette_rgb["dark_frame"])
+    bg_col = _resolve_color_rgb(mk.get("bg_color") or dec.get("bg_color"), palette_rgb, palette_rgb["dark_frame"]) if (mk.get("bg_color") or dec.get("bg_color")) is not None else None
+
+    default_aspects = {
+        "plate": 2.2, "frame": 2.2, "hazard_band": 4.0, "bands": 2.5,
+        "chevron": 1.35, "arrow": 2.0, "star": 1.0, "stencil_box": 2.4, "ticks": 5.0,
+    }
+    aspect = max(0.2, min(12.0, float(mk.get("aspect") or dec.get("aspect") or default_aspects.get(kind, 1.5))))
+    # 2x supersampled canvas for ultra-crisp anti-aliased vector edges
+    base_s = 1024
+    if aspect >= 1.0:
+        W, H = base_s, max(160, int(round(base_s / aspect)))
+    else:
+        H, W = base_s, max(160, int(round(base_s * aspect)))
+
+    SS = 2
+    sw, sh = W * SS, H * SS
+    im = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    m = int(min(sw, sh) * 0.06)
+    cut = float(mk.get("cut", 0.14)) * min(sw, sh)
+    lw = max(4, int(float(mk.get("line", 0.06)) * min(sw, sh)))
+
+    if kind == "plate":
+        poly = _chamfered_poly(m, m, sw - m, sh - m, cut)
+        dr.polygon(poly, fill=(*col1, 255))
+        if mk.get("border_color") or dec.get("border_color"):
+            bc = _resolve_color_rgb(mk.get("border_color") or dec.get("border_color"), palette_rgb, palette_rgb["trim_highlight"])
+            dr.line(poly + [poly[0]], fill=(*bc, 255), width=lw, joint="curve")
+    elif kind == "frame":
+        poly = _chamfered_poly(m, m, sw - m, sh - m, cut)
+        if bg_col is not None:
+            dr.polygon(poly, fill=(*bg_col, int(round(float(mk.get("bg_alpha", 0.78)) * 255))))
+        dr.line(poly + [poly[0]], fill=(*col1, 255), width=lw, joint="curve")
+    elif kind == "chevron":
+        count = max(1, min(4, int(mk.get("count", 2))))
+        direction = str(mk.get("direction", "up")).lower()
+        gap_f = float(mk.get("gap", 0.22))
+        span_x = sw - 2 * m
+        span_y = sh - 2 * m
+        step = (span_y * gap_f) if direction in ("up", "down") else (span_x * gap_f)
+        for i in range(count):
+            off = (i - (count - 1) * 0.5) * step
+            if direction == "up":
+                pts = [(m, sh * 0.62 + off), (sw * 0.5, sh * 0.28 + off), (sw - m, sh * 0.62 + off)]
+            elif direction == "down":
+                pts = [(m, sh * 0.38 + off), (sw * 0.5, sh * 0.72 + off), (sw - m, sh * 0.38 + off)]
+            elif direction == "right":
+                pts = [(sw * 0.38 + off, m), (sw * 0.72 + off, sh * 0.5), (sw * 0.38 + off, sh - m)]
+            else:
+                pts = [(sw * 0.62 + off, m), (sw * 0.28 + off, sh * 0.5), (sw * 0.62 + off, sh - m)]
+            dr.line(pts, fill=(*col1, 255), width=max(lw, int(min(sw, sh) * 0.11)), joint="curve")
+    elif kind == "arrow":
+        direction = str(mk.get("direction", "right")).lower()
+        cy, cx = sh * 0.5, sw * 0.5
+        tw = sh * 0.16
+        hw = sh * 0.38
+        pts = [
+            (m, cy - tw), (sw * 0.56, cy - tw), (sw * 0.56, cy - hw),
+            (sw - m, cy),
+            (sw * 0.56, cy + hw), (sw * 0.56, cy + tw), (m, cy + tw),
+        ]
+        dr.polygon(pts, fill=(*col1, 255))
+        if direction == "left":
+            im = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        elif direction == "up":
+            im = im.rotate(90, expand=True)
+        elif direction == "down":
+            im = im.rotate(-90, expand=True)
+    elif kind == "hazard_band":
+        count = max(2, int(mk.get("count", 8)))
+        slant = float(mk.get("slant", 0.55))
+        yy, xx = np.mgrid[0:sh, 0:sw].astype(np.float32)
+        u = xx / float(sw)
+        v = yy / float(sh)
+        phase = ((u * count + v * (slant * count * (sh / float(sw)))) % 1.0)
+        stripe_a = (phase < 0.5).astype(np.float32)
+        arr = np.zeros((sh, sw, 4), dtype=np.uint8)
+        for ch in range(3):
+            arr[:, :, ch] = np.clip(col1[ch] * stripe_a + col2[ch] * (1.0 - stripe_a), 0, 255).astype(np.uint8)
+        arr[:, :, 3] = 255
+        # Clean inner clip margin
+        arr[:m, :, 3] = 0; arr[-m:, :, 3] = 0; arr[:, :m, 3] = 0; arr[:, -m:, 3] = 0
+        im = Image.fromarray(arr, "RGBA")
+    elif kind == "bands":
+        count = max(1, min(8, int(mk.get("count", 3))))
+        orient = str(mk.get("orientation", "vertical")).lower()
+        gap_ratio = max(0.15, min(0.85, float(mk.get("gap", 0.45))))
+        if orient == "horizontal":
+            tot = sh - 2 * m
+            cell = tot / float(count)
+            bh = cell * (1.0 - gap_ratio * 0.65)
+            for i in range(count):
+                y0 = m + i * cell + (cell - bh) * 0.5
+                dr.rectangle([m, y0, sw - m, y0 + bh], fill=(*col1, 255))
+        else:
+            tot = sw - 2 * m
+            cell = tot / float(count)
+            bw = cell * (1.0 - gap_ratio * 0.65)
+            for i in range(count):
+                x0 = m + i * cell + (cell - bw) * 0.5
+                dr.rectangle([x0, m, x0 + bw, sh - m], fill=(*col1, 255))
+    elif kind == "star":
+        n_pts = max(4, min(12, int(mk.get("points", 5))))
+        inner_r = float(mk.get("inner_ratio", 0.382 if n_pts == 5 else 0.35))
+        r_out = min(sw, sh) * 0.44
+        r_in = r_out * inner_r
+        cx, cy = sw * 0.5, sh * 0.5
+        pts = []
+        for k in range(n_pts * 2):
+            ang = -math.pi * 0.5 + k * math.pi / n_pts
+            rr = r_out if (k % 2 == 0) else r_in
+            pts.append((cx + math.cos(ang) * rr, cy + math.sin(ang) * rr))
+        dr.polygon(pts, fill=(*col1, 255))
+        if mk.get("border_color") or dec.get("border_color"):
+            bc = _resolve_color_rgb(mk.get("border_color") or dec.get("border_color"), palette_rgb, palette_rgb["trim_highlight"])
+            dr.line(pts + [pts[0]], fill=(*bc, 255), width=max(4, lw // 2), joint="curve")
+    elif kind == "stencil_box":
+        poly = _chamfered_poly(m, m, sw - m, sh - m, cut)
+        dr.polygon(poly, fill=(*(bg_col or col2), 235))
+        dr.line(poly + [poly[0]], fill=(*col1, 255), width=lw, joint="curve")
+        # Top accent header bar
+        hdr_h = int((sh - 2 * m) * 0.34)
+        dr.rectangle([m + lw, m + lw, sw - m - lw, m + hdr_h], fill=(*col1, 255))
+        hdr_txt = str(mk.get("header") or dec.get("header") or "CAUTION")
+        sub_txt = str(mk.get("subtext") or dec.get("text") or "NO STEP // ARMOR PANEL")
+        f_hdr = _find_truetype_font("bold", max(36, int(hdr_h * 0.62)))
+        f_sub = _find_truetype_font("mono", max(32, int((sh - 2 * m - hdr_h) * 0.42)))
+        b1 = dr.textbbox((0, 0), hdr_txt, font=f_hdr)
+        dr.text(((sw - (b1[2] - b1[0])) * 0.5 - b1[0], m + (hdr_h - (b1[3] - b1[1])) * 0.5 - b1[1]), hdr_txt, font=f_hdr, fill=(*col2, 255))
+        b2 = dr.textbbox((0, 0), sub_txt, font=f_sub)
+        dr.text(((sw - (b2[2] - b2[0])) * 0.5 - b2[0], m + hdr_h + ((sh - 2 * m - hdr_h) - (b2[3] - b2[1])) * 0.5 - b2[1]), sub_txt, font=f_sub, fill=(*col1, 255))
+    elif kind == "ticks":
+        count = max(5, min(40, int(mk.get("count", 17))))
+        dr.line([(m, sh - m), (sw - m, sh - m)], fill=(*col1, 255), width=lw)
+        for i in range(count):
+            x = m + (sw - 2 * m) * (i / float(count - 1))
+            is_maj = (i % 4 == 0)
+            th = (sh - 2 * m) * (0.72 if is_maj else 0.40)
+            dr.line([(x, sh - m), (x, sh - m - th)], fill=(*col1, 255), width=lw if is_maj else max(2, lw // 2))
+
+    return im.resize((W, H), Image.Resampling.LANCZOS)
 
 
 def _hex_to_rgb(h):
@@ -70,12 +419,12 @@ def _auto_pattern_for_style(style_name):
     mapping = {
         "itasha_clean": "clean_split",
         "astral_elegance": "geometric_split",
-        "cyber_mecha": "geometric_split",
+        "cyber_mecha": "mecha_hex_livery",
         "racing_livery": "racing_stripe",
-        "splinter_camo": "splinter_camo",
-        "historical_realistic": "solid_tactical",
+        "splinter_camo": "digital_pixel_camo",
+        "historical_realistic": "organic_camo",
         "stealth_blackgold": "solid_tactical",
-        "bare_metal_ace": "solid_tactical",
+        "bare_metal_ace": "bare_metal_paneled",
     }
     return mapping.get(style_name or "itasha_clean", "clean_split")
 
@@ -125,19 +474,18 @@ def _load_palette_and_style(spec):
     return palette_rgb, wheel_rgb, style_key, pbr_key
 
 
-def _prepare_decal_textures(spec, palette_rgb, prep_dir):
+def _prepare_decal_textures(spec, palette_rgb, prep_dir, cached_decals_by_idx=None):
     """
     Pre-renders every decal into clean, aspect-locked sRGB color PNG + linear alpha mask PNG.
-    Guarantees:
-      - Exact 1:1 circular medallions with crisp border & backing (shape='circle'/'ring')
-      - Smooth super-ellipse feathered portraits/rects (shape='soft_rect'/'portrait')
-      - Zero Pillow premultiply bugs
+    Supports SHA-256 incremental cache: decals present in cached_decals_by_idx whose src PNGs
+    still exist are reused directly without re-encoding.
     """
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from wt_skin_toolkit import radial_soft_mask
 
     prep_dir = Path(prep_dir)
     prep_dir.mkdir(parents=True, exist_ok=True)
+    cached_decals_by_idx = cached_decals_by_idx or {}
     prepared = []
 
     for idx, dec in enumerate(spec.get("decals") or []):
@@ -151,6 +499,20 @@ def _prepare_decal_textures(spec, palette_rgb, prep_dir):
 
         c_out = prep_dir / f"{idx:02d}_{did}_src_c.png"
         m_out = prep_dir / f"{idx:02d}_{did}_src_m.png"
+
+        # Fast path: reuse prepared decal & cached bake manifest entry if SHA-256 matched
+        c_entry = cached_decals_by_idx.get(idx)
+        if c_entry is not None and c_out.is_file() and m_out.is_file():
+            prepared.append({
+                "index": idx, "id": did, "spec": dec,
+                "src_c": str(c_out), "src_m": str(m_out),
+                "aspect": float(c_entry.get("aspect", 1.0)),
+                "is_circle": shape in ("circle", "ring"),
+                "cached": True,
+                "cache_key": c_entry["cache_key"],
+                "cached_manifest": c_entry,
+            })
+            continue
 
         if shape == "ring":
             S = 1024
@@ -183,6 +545,30 @@ def _prepare_decal_textures(spec, palette_rgb, prep_dir):
                 "index": idx, "id": did, "spec": dec,
                 "src_c": str(c_out), "src_m": str(m_out),
                 "aspect": 1.0, "is_circle": True,
+            })
+            continue
+
+        if shape in ("text", "mark"):
+            im = _render_vector_text_decal(dec, palette_rgb) if shape == "text" else _render_vector_mark_decal(dec, palette_rgb)
+            if flip_x:
+                im = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            if flip_y:
+                im = im.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+            if abs(rot_deg) > 1e-3:
+                im = im.rotate(rot_deg, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=(0, 0, 0, 0))
+            arr = np.array(im, dtype=np.uint8)
+            rgb = arr[:, :, :3]
+            alpha = arr[:, :, 3]
+            valid_px = rgb[alpha > 20]
+            fill_col = valid_px.mean(axis=0).astype(np.uint8) if len(valid_px) > 0 else np.array(palette_rgb["primary_base"], dtype=np.uint8)
+            rgb_clean = np.where(alpha[:, :, None] > 4, rgb, fill_col[None, None, :])
+            Image.fromarray(rgb_clean, "RGB").save(str(c_out))
+            Image.fromarray(alpha, "L").save(str(m_out))
+            prepared.append({
+                "index": idx, "id": did, "spec": dec,
+                "src_c": str(c_out), "src_m": str(m_out),
+                "aspect": round(float(im.size[0]) / max(1.0, float(im.size[1])), 5),
+                "is_circle": False,
             })
             continue
 
@@ -333,7 +719,19 @@ def _cmd_init_spec(args):
             "pattern": "auto",
             "protect_uv_conflicts": True,
             "panel_lines_mode": "pure_normal" if vtype == "air" else "micro_detail",
+            "hazard_stripes": False,
+            "use_radial_wheels": True,
         },
+        "weathering": {
+            "enabled": style in ("historical_realistic", "bare_metal_ace"),
+            "panel_variation": 0.05 if style == "bare_metal_ace" else (0.035 if style == "historical_realistic" else 0.0),
+            "chipping_strength": 0.45 if style == "historical_realistic" else 0.0,
+            "dirt_strength": 0.25 if style == "historical_realistic" else 0.0,
+            "grime_strength": 0.30 if style in ("historical_realistic", "bare_metal_ace") else 0.0,
+        },
+        "afterburner": "off" if vtype != "air" else ("none" if style == "bare_metal_ace" else "auto"),
+        "preserve_native_regions": [],
+        "extra_units": [],
         "_available_zones_hint": zones_hint,
         "decals": [],
     }
@@ -343,12 +741,105 @@ def _cmd_init_spec(args):
     print(f"INIT_SPEC_OK: {out_p} (unit={unit_id}, type={vtype}, safe_zones={list(zones_hint.keys())})")
 
 
+def _compute_cache_keys(spec, prof, res_max, palette_rgb, wheel_rgb, style_key):
+    """Compute deterministic SHA-256 cache keys for base_coat and each individual decal."""
+    from wt_skin_toolkit import sha256_file, sha256_json
+
+    blend_p = prof.get("base_blend")
+    blend_sig = None
+    if blend_p and os.path.isfile(blend_p):
+        st = os.stat(blend_p)
+        blend_sig = [str(Path(blend_p).name), st.st_size, int(st.st_mtime)]
+
+    base_coat_cfg = spec.get("base_coat") or {}
+    pattern = base_coat_cfg.get("pattern", "auto")
+    if pattern == "auto":
+        pattern = _auto_pattern_for_style(style_key)
+
+    base_key = sha256_json({
+        "v": 2,
+        "blend": blend_sig,
+        "res": int(res_max),
+        "vtype": prof.get("vehicle_type"),
+        "pattern": pattern,
+        "palette_rgb": palette_rgb,
+        "wheel_rgb": wheel_rgb,
+        "hazard_stripes": bool(base_coat_cfg.get("hazard_stripes", False)),
+        "use_radial_wheels": bool(base_coat_cfg.get("use_radial_wheels", True)),
+        "wheels": prof.get("detected_wheels") or [],
+    })
+
+    decal_keys = {}
+    safe_zones = prof.get("safe_zones") or {}
+    for idx, dec in enumerate(spec.get("decals") or []):
+        did = re.sub(r'[^a-zA-Z0-9_\-]+', '_', str(dec.get("id") or f"decal_{idx:02d}"))
+        shape = str(dec.get("shape") or "soft_rect").lower()
+        img_p = dec.get("image")
+        img_hash = sha256_file(img_p) if (shape not in ("ring", "text", "mark") and img_p) else None
+        zone = str(dec.get("zone") or "engine_deck")
+        decal_keys[idx] = sha256_json({
+            "v": 3,
+            "blend": blend_sig,
+            "res": int(res_max),
+            "id": did,
+            "zone": zone,
+            "zone_info": safe_zones.get(zone),
+            "target": dec.get("target"),
+            "shape": shape,
+            "img_hash": img_hash,
+            "text": dec.get("text"),
+            "text_color": dec.get("text_color"),
+            "font": dec.get("font"),
+            "tracking": dec.get("tracking"),
+            "stroke_color": dec.get("stroke_color"),
+            "stroke_width": dec.get("stroke_width"),
+            "bg_color": dec.get("bg_color"),
+            "bg_alpha": dec.get("bg_alpha"),
+            "bg_cut": dec.get("bg_cut"),
+            "border_color": dec.get("border_color"),
+            "border_width": dec.get("border_width"),
+            "pad": dec.get("pad"),
+            "aspect": dec.get("aspect"),
+            "mark": dec.get("mark"),
+            "mark_kind": dec.get("mark_kind"),
+            "header": dec.get("header"),
+            "color": dec.get("color"),
+            "secondary_color": dec.get("secondary_color"),
+            "placement": dec.get("placement"),
+            "bounds": dec.get("bounds"),
+            "scale": dec.get("scale", 0.90),
+            "offset": dec.get("offset") or [0.0, 0.0],
+            "fit": dec.get("fit") or "contain",
+            "rotation_deg": dec.get("rotation_deg", 0.0),
+            "feather": dec.get("feather"),
+            "flip_x": bool(dec.get("flip_x", False)),
+            "flip_y": bool(dec.get("flip_y", False)),
+            "opacity": dec.get("opacity", 1.0),
+            "normal_min": dec.get("normal_min"),
+            "custom_frame": dec.get("custom_frame"),
+            "circle_fit": dec.get("circle_fit"),
+            "circle_bg_color": dec.get("circle_bg_color"),
+            "circle_border_color": dec.get("circle_border_color"),
+            "circle_border_width": dec.get("circle_border_width"),
+            "circle_fill_bg": dec.get("circle_fill_bg"),
+            "palette_primary": palette_rgb.get("primary_base"),
+            "palette_dark": palette_rgb.get("dark_frame"),
+            "palette_accent": palette_rgb.get("accent_stripe"),
+            "palette_trim": palette_rgb.get("trim_highlight"),
+        })
+    return base_key, decal_keys
+
+
 def _run_outer(args):
+    t0 = time.time()
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from wt_env import resolve_env
+    from wt_skin_toolkit import run_subprocess_logged
 
     spec_path = Path(args.spec).resolve()
     spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+    # Expand symmetric `mirror_pair: true` decals transparently in memory (original file untouched)
+    spec["decals"] = _expand_mirror_pair_decals(spec.get("decals") or [])
     prof_path = Path(spec["profile_path"])
     if not prof_path.is_file():
         raise SystemExit(f"ERROR: profile_path in spec not found: {prof_path}")
@@ -362,9 +853,96 @@ def _run_outer(args):
 
     out_dir = Path(args.out_dir) if args.out_dir else (Path(prof["bake_dir"]) / f"spec_{spec.get('skin_name', 'custom')}")
     out_dir.mkdir(parents=True, exist_ok=True)
+    log_path = out_dir / "_logs" / "bake_blender.log"
 
     palette_rgb, wheel_rgb, style_key, pbr_key = _load_palette_and_style(spec)
-    prepared_decals = _prepare_decal_textures(spec, palette_rgb, out_dir / "_prepared_decals")
+    base_cache_key, decal_cache_keys = _compute_cache_keys(spec, prof, int(args.res), palette_rgb, wheel_rgb, style_key)
+
+    # Check existing bake_manifest.json for SHA-256 incremental cache hits
+    prev_manifest = None
+    manifest_path = out_dir / "bake_manifest.json"
+    if (not args.force) and manifest_path.is_file():
+        try:
+            prev_manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            prev_manifest = None
+
+    cached_parts = {}
+    if prev_manifest and prev_manifest.get("base_cache_key") == base_cache_key:
+        for role, pinfo in (prev_manifest.get("parts") or {}).items():
+            req_files = [pinfo.get("base_c"), pinfo.get("zones_msk")]
+            if pinfo.get("phys_msk"):
+                req_files.append(pinfo.get("phys_msk"))
+            if all(fp and os.path.isfile(fp) for fp in req_files):
+                cached_parts[role] = pinfo
+
+    cached_decals_by_idx = {}
+    if prev_manifest:
+        prev_by_key = {}
+        for dm in (prev_manifest.get("decals") or []):
+            ck = dm.get("cache_key")
+            if ck and dm.get("baked_c") and dm.get("baked_m") and os.path.isfile(dm["baked_c"]) and os.path.isfile(dm["baked_m"]):
+                prev_by_key[ck] = dm
+        for idx, ck in decal_cache_keys.items():
+            hit = prev_by_key.get(ck)
+            if hit is not None:
+                # Verify matching output filename slot for index/id
+                dec = (spec.get("decals") or [])[idx]
+                did = re.sub(r'[^a-zA-Z0-9_\-]+', '_', str(dec.get("id") or f"decal_{idx:02d}"))
+                if hit.get("id") == did and int(hit.get("index", -1)) == idx:
+                    cached_decals_by_idx[idx] = hit
+
+    prepared_decals = _prepare_decal_textures(spec, palette_rgb, out_dir / "_prepared_decals", cached_decals_by_idx=cached_decals_by_idx)
+    for pd in prepared_decals:
+        pd["cache_key"] = decal_cache_keys[pd["index"]]
+
+    # Determine expected parts count to check full zero-change short-circuit
+    expected_roles = []
+    pg = prof.get("primary_groups") or {}
+    if pg.get("body", {}).get("slots"):
+        expected_roles.append("body")
+    if pg.get("turret", {}).get("slots"):
+        expected_roles.append("turret")
+    if pg.get("gun", {}).get("slots"):
+        expected_roles.append("gun")
+    for ak, ainfo in (prof.get("ground_addon_groups") or {}).items():
+        if ainfo.get("faces", 0) >= 200 and ainfo.get("slots"):
+            expected_roles.append(f"addon_{re.sub(r'[^a-zA-Z0-9_]+', '_', ak)}")
+
+    all_parts_cached = bool(expected_roles) and all(r in cached_parts for r in expected_roles)
+    all_decals_cached = all(pd.get("cached", False) for pd in prepared_decals)
+
+    if all_parts_cached and all_decals_cached and prev_manifest is not None:
+        # Zero-change fast path: update dynamic metadata (z_order / allow_* / pbr_preset) without launching Blender!
+        updated_decals = []
+        for pd in prepared_decals:
+            dm = dict(pd["cached_manifest"])
+            dec = pd["spec"]
+            dm["z_order"] = int(dec.get("z_order", 10 + pd["index"]))
+            dm["allow_uv_conflict"] = bool(dec.get("allow_uv_conflict", False))
+            dm["allow_lr_mirror"] = bool(dec.get("allow_lr_mirror", False))
+            updated_decals.append(dm)
+        prev_manifest["pbr_preset"] = pbr_key
+        prev_manifest["style"] = style_key
+        prev_manifest["decals"] = updated_decals
+        prev_manifest["cache_stats"] = {
+            "parts_total": len(expected_roles), "parts_baked": 0, "parts_cached": len(expected_roles),
+            "decals_total": len(prepared_decals), "decals_baked": 0, "decals_cached": len(prepared_decals),
+        }
+        manifest_path.write_text(json.dumps(prev_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        elapsed = round(time.time() - t0, 2)
+        if args.brief:
+            print(json.dumps({
+                "ok": True, "step": "bake", "skin_name": spec.get("skin_name"),
+                "elapsed_s": elapsed, "blender_skipped": True,
+                "parts_total": len(expected_roles), "parts_baked": 0, "parts_cached": len(expected_roles),
+                "decals_total": len(prepared_decals), "decals_baked": 0, "decals_cached": len(prepared_decals),
+                "manifest": str(manifest_path),
+            }, ensure_ascii=False))
+        else:
+            print(f"BAKE_CACHE_HIT_100% ({elapsed}s, skipped Blender): parts={len(expected_roles)}/{len(expected_roles)}, decals={len(prepared_decals)}/{len(prepared_decals)}")
+            print(f"BAKE_COMPLETE :: manifest={manifest_path}")
+        return
 
     job_cfg = {
         "spec_path": str(spec_path),
@@ -376,6 +954,8 @@ def _run_outer(args):
         "wheel_rgb": wheel_rgb,
         "style": style_key,
         "pbr_preset": pbr_key,
+        "base_cache_key": base_cache_key,
+        "cached_parts": cached_parts,
         "prepared_decals": prepared_decals,
     }
     job_json = out_dir / "_bake_job.json"
@@ -386,11 +966,37 @@ def _run_outer(args):
         "--blender-inner",
         "--job-json", str(job_json),
     ]
-    print(f"LAUNCHING DECLARATIVE 3D BAKE: {spec.get('skin_name')} (decals={len(prepared_decals)}, pattern={spec.get('base_coat', {}).get('pattern', 'auto')})")
-    res = subprocess.run(b_cmd, check=False)
+    n_p_cached = sum(1 for r in expected_roles if r in cached_parts)
+    n_d_cached = sum(1 for pd in prepared_decals if pd.get("cached", False))
+    if not args.brief:
+        print(f"LAUNCHING DECLARATIVE 3D BAKE: {spec.get('skin_name')} "
+              f"(parts={len(expected_roles)-n_p_cached} bake/{n_p_cached} cached, "
+              f"decals={len(prepared_decals)-n_d_cached} bake/{n_d_cached} cached, "
+              f"pattern={spec.get('base_coat', {}).get('pattern', 'auto')})")
+
+    res = run_subprocess_logged(b_cmd, log_path=str(log_path), brief=args.brief)
     if res.returncode != 0:
         raise SystemExit(f"ERROR: Blender declarative bake exited with code {res.returncode}")
-    print(f"BAKE_COMPLETE :: manifest={out_dir / 'bake_manifest.json'}")
+
+    elapsed = round(time.time() - t0, 2)
+    if args.brief:
+        m_out = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+        cs = m_out.get("cache_stats") or {}
+        print(json.dumps({
+            "ok": True, "step": "bake", "skin_name": spec.get("skin_name"),
+            "elapsed_s": elapsed, "blender_skipped": False,
+            "gpu_backend": m_out.get("gpu_backend"),
+            "parts_total": cs.get("parts_total", len(expected_roles)),
+            "parts_baked": cs.get("parts_baked", len(expected_roles) - n_p_cached),
+            "parts_cached": cs.get("parts_cached", n_p_cached),
+            "decals_total": cs.get("decals_total", len(prepared_decals)),
+            "decals_baked": cs.get("decals_baked", len(prepared_decals) - n_d_cached),
+            "decals_cached": cs.get("decals_cached", n_d_cached),
+            "manifest": str(manifest_path),
+            "log": str(log_path),
+        }, ensure_ascii=False))
+    else:
+        print(f"BAKE_COMPLETE ({elapsed}s) :: manifest={manifest_path}")
 
 
 def _run_blender_inner(args):
@@ -599,6 +1205,83 @@ def _run_blender_inner(args):
         y_gate = _map_range(nt, abs_y, max(0.35, sz.y * 0.24), max(0.45, sz.y * 0.28), 0.0, 1.0)
         return r_min, (r_tire_avg, y_gate)
 
+    def _build_digital_pixel_masks(nt, pos_out, cell_macro=0.46, cell_micro=0.17):
+        """Seamless 3D multi-scale orthogonal digital pixel camouflage (inspired by B5 Leopard 2A4 Piksel, D2 Su-33, D4 Su-57)."""
+        def _grid_rand(scale):
+            sn = nt.nodes.new('ShaderNodeVectorMath')
+            sn.operation = 'SNAP'
+            nt.links.new(pos_out, sn.inputs[0])
+            sn.inputs[1].default_value = (scale, scale, scale)
+            wn = nt.nodes.new('ShaderNodeTexWhiteNoise')
+            wn.noise_dimensions = '3D'
+            nt.links.new(sn.outputs['Vector'], wn.inputs['Vector'])
+            return wn.outputs['Value']
+        r_big = _grid_rand(cell_macro)
+        r_mid = _grid_rand(cell_micro)
+        # Blend macro & micro blocks so pixel clusters have organic silhouettes with razor-sharp 90-deg edges
+        r_mix = _math(nt, 'ADD', _math(nt, 'MULTIPLY', r_big, 0.68), _math(nt, 'MULTIPLY', r_mid, 0.32))
+        m_sec = _map_range(nt, r_mix, 0.48, 0.485, 0.0, 1.0)
+        m_drk = _map_range(nt, r_mix, 0.72, 0.725, 0.0, 1.0)
+        # Sparse fine contrast pixel highlights
+        r_acc = _grid_rand(cell_micro * 0.85)
+        m_acc = _math(nt, 'MULTIPLY',
+                      _map_range(nt, r_big, 0.35, 0.36, 0.0, 1.0),
+                      _map_range(nt, r_acc, 0.89, 0.895, 0.0, 1.0))
+        return m_sec, m_drk, m_acc
+
+    def _build_organic_camo_masks(nt, pos_out, scale=1.15):
+        """Seamless 3D soft-edge sprayed military camouflage (inspired by B1 Fury, B3 Wittmann, B4 Tiger 131)."""
+        ns1 = nt.nodes.new('ShaderNodeTexNoise')
+        ns1.noise_dimensions = '3D'
+        ns1.inputs['Scale'].default_value = float(scale)
+        ns1.inputs['Detail'].default_value = 3.5
+        ns1.inputs['Roughness'].default_value = 0.52
+        nt.links.new(pos_out, ns1.inputs['Vector'])
+
+        ns2 = nt.nodes.new('ShaderNodeTexNoise')
+        ns2.noise_dimensions = '3D'
+        ns2.inputs['Scale'].default_value = float(scale * 1.45)
+        ns2.inputs['Detail'].default_value = 2.5
+        ns2.inputs['Roughness'].default_value = 0.48
+        # Offset vector so second stripe band is independent
+        shf = nt.nodes.new('ShaderNodeVectorMath')
+        shf.operation = 'ADD'
+        nt.links.new(pos_out, shf.inputs[0])
+        shf.inputs[1].default_value = (13.7, -7.3, 5.1)
+        nt.links.new(shf.outputs['Vector'], ns2.inputs['Vector'])
+
+        m_sec = _map_range(nt, ns1.outputs['Fac'], 0.48, 0.57, 0.0, 1.0, interp='SMOOTHSTEP')
+        m_drk = _map_range(nt, ns2.outputs['Fac'], 0.62, 0.71, 0.0, 1.0, interp='SMOOTHSTEP')
+        m_acc = _map_range(nt, ns1.outputs['Fac'], 0.99, 1.0, 0.0, 0.0)
+        return m_sec, m_drk, m_acc
+
+    def _build_mecha_hex_mask(nt, u_coord, v_coord, freq=14.0):
+        """Crisp procedural regular hexagonal honeycomb cells with clean dark seams (inspired by #1 D1 F-4 MECHA2077)."""
+        def _hex_sub(u_in, v_in):
+            fu = _math(nt, 'SUBTRACT', _math(nt, 'FRACT', u_in), 0.5)
+            fv = _math(nt, 'SUBTRACT', _math(nt, 'FRACT', v_in), 0.5)
+            au = _math(nt, 'ABSOLUTE', fu)
+            av = _math(nt, 'ABSOLUTE', fv)
+            # True non-overlapping staggered hexagon cells: center-to-center distance = 0.5, so inner radius 0.21 leaves crisp dark channel
+            d_hex = _math(nt, 'MAXIMUM', au, _math(nt, 'ADD', _math(nt, 'MULTIPLY', au, 0.5), _math(nt, 'MULTIPLY', av, 0.866)))
+            return _map_range(nt, d_hex, 0.205, 0.225, 1.0, 0.0)
+        su = _math(nt, 'MULTIPLY', u_coord, freq)
+        sv = _math(nt, 'MULTIPLY', v_coord, freq * 0.57735)
+        h1 = _hex_sub(su, sv)
+        h2 = _hex_sub(_math(nt, 'ADD', su, 0.5), _math(nt, 'ADD', sv, 0.5))
+        return _math(nt, 'MAXIMUM', h1, h2)
+
+    def _build_panel_grid_rand(nt, pos_out, cell=(0.68, 0.56, 0.56)):
+        """Quantized 3D skin panel tone modulator (inspired by D5 8K Sabre bare aluminum panels)."""
+        sn = nt.nodes.new('ShaderNodeVectorMath')
+        sn.operation = 'SNAP'
+        nt.links.new(pos_out, sn.inputs[0])
+        sn.inputs[1].default_value = cell
+        wn = nt.nodes.new('ShaderNodeTexWhiteNoise')
+        wn.noise_dimensions = '3D'
+        nt.links.new(sn.outputs['Vector'], wn.inputs['Vector'])
+        return wn.outputs['Value']
+
     def _build_base_shader(nt, part_role, mode="color"):
         """
         Pixel-exact procedural base coat & zone mask builder (ShaderNodeNewGeometry.Position/Normal).
@@ -639,6 +1322,13 @@ def _run_blender_inner(args):
                               _map_range(nt, nx, 0.796, 0.800, 0.0, 1.0),
                               _map_range(nt, nx, 0.808, 0.812, 1.0, 0.0))
                 m_met = _math(nt, 'MAXIMUM', _math(nt, 'MAXIMUM', g_ring1, g_ring2), g_ring3)
+            elif pattern in ("digital_pixel_camo", "organic_camo"):
+                # Historical/tactical barrel: segmented camo bands along barrel (inspired by B3/B4/B5)
+                b_seg = _math(nt, 'FRACT', _math(nt, 'MULTIPLY', nx, 5.5))
+                m_sec = _map_range(nt, b_seg, 0.45, 0.50, 0.0, 1.0)
+                m_drk = _map_range(nt, nx, 0.95, 0.98, 0.0, 1.0)  # muzzle soot tip
+                m_acc = _map_range(nt, nx, 0.99, 1.0, 0.0, 0.0)
+                m_met = _map_range(nt, nx, 0.96, 0.98, 0.0, 0.5)
             else:
                 # Sleek two-tone gun barrel: dark base + primary mid-band + metallic muzzle tip
                 m_drk = _map_range(nt, nx, 0.65, 0.67, 1.0, 0.0)
@@ -651,11 +1341,57 @@ def _run_blender_inner(args):
             # Aircraft base coat: radome nose dark, subtle wing/spine split + accent leading/spine pinstripe
             radome_cut = 0.86
             m_drk = _map_range(nt, nx, radome_cut - 0.008, radome_cut + 0.008, 0.0, 1.0)
+            m_met = _map_range(nt, nx, 0.08, 0.10, 1.0, 0.0)  # rear nozzle metal
             if pattern == "racing_stripe":
                 m_sec = _map_range(nt, abs_ny, 0.14, 0.15, 1.0, 0.0)
                 m_acc = _math(nt, 'MULTIPLY',
                               _map_range(nt, abs_ny, 0.15, 0.16, 0.0, 1.0),
                               _map_range(nt, abs_ny, 0.18, 0.19, 1.0, 0.0))
+            elif pattern == "digital_pixel_camo":
+                # Modern Russian/NATO digital pixel jet camo (inspired by D2 Su-33 Blue509 & D4 MiG-21S Su-57)
+                px_sec, px_drk, px_acc = _build_digital_pixel_masks(nt, geo.outputs['Position'], cell_macro=0.62, cell_micro=0.22)
+                # Keep bottom belly cleaner light/secondary tone like real air-superiority fighters
+                top_gate = _map_range(nt, sep_n.outputs['Z'], -0.15, 0.15, 0.25, 1.0)
+                m_sec = _math(nt, 'MULTIPLY', px_sec, top_gate)
+                m_drk = _math(nt, 'MAXIMUM', m_drk, _math(nt, 'MULTIPLY', px_drk, top_gate))
+                m_acc = px_acc
+            elif pattern == "organic_camo":
+                oc_sec, oc_drk, oc_acc = _build_organic_camo_masks(nt, geo.outputs['Position'], scale=0.55)
+                top_gate = _map_range(nt, sep_n.outputs['Z'], -0.20, 0.10, 0.0, 1.0)
+                m_sec = _math(nt, 'MULTIPLY', oc_sec, top_gate)
+                m_drk = _math(nt, 'MAXIMUM', m_drk, _math(nt, 'MULTIPLY', oc_drk, top_gate))
+                m_acc = oc_acc
+            elif pattern == "mecha_hex_livery":
+                # Cyber-mecha matte charcoal + high-metallic hexagonal honeycomb clusters (inspired by #1 D1 F-4 MECHA2077)
+                hex_g = _build_mecha_hex_mask(nt, sep_p.outputs['X'], sep_p.outputs['Y'], freq=5.5)
+                # Cluster hexes cleanly on wing outer panels, spine shoulders & nose flanks
+                c_wing = _math(nt, 'MULTIPLY',
+                               _map_range(nt, abs_ny, 0.42, 0.48, 0.0, 1.0),
+                               _map_range(nt, abs_ny, 0.86, 0.90, 1.0, 0.0))
+                c_spine = _math(nt, 'MULTIPLY',
+                                _map_range(nt, nx, 0.44, 0.48, 0.0, 1.0),
+                                _map_range(nt, nx, 0.76, 0.80, 1.0, 0.0))
+                c_zone = _math(nt, 'MAXIMUM', c_wing, _math(nt, 'MULTIPLY', c_spine, _map_range(nt, abs_ny, 0.18, 0.22, 1.0, 0.0)))
+                hex_vis = _math(nt, 'MULTIPLY', hex_g, c_zone)
+                diag = _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 0.9), _math(nt, 'MULTIPLY', abs_ny, 0.7))
+                m_sec = _map_range(nt, _math(nt, 'FRACT', diag), 0.58, 0.60, 0.0, 1.0)
+                m_acc = hex_vis
+                m_met = _math(nt, 'MAXIMUM', m_met, hex_vis)
+            elif pattern == "bare_metal_paneled":
+                # Bare natural aluminum with per-panel tonal variation + matte-black nose tulip & high-vis wingtips (D5 Sabre)
+                pr = _build_panel_grid_rand(nt, geo.outputs['Position'], cell=(0.95, 0.72, 0.72))
+                m_sec = _map_range(nt, pr, 0.25, 0.75, 0.0, 0.35)
+                # Matte-black nose anti-glare & tulip pattern
+                m_drk = _math(nt, 'MAXIMUM',
+                              _map_range(nt, nx, 0.87, 0.88, 0.0, 1.0),
+                              _math(nt, 'MULTIPLY', _map_range(nt, nx, 0.68, 0.70, 0.0, 1.0),
+                                    _math(nt, 'MULTIPLY', _map_range(nt, abs_ny, 0.08, 0.10, 1.0, 0.0),
+                                          _map_range(nt, sep_n.outputs['Z'], 0.35, 0.50, 0.0, 1.0))))
+                # High-vis painted dielectric wingtip & tail bands
+                m_acc = _math(nt, 'MAXIMUM',
+                              _map_range(nt, abs_ny, 0.86, 0.88, 0.0, 1.0),
+                              _math(nt, 'MULTIPLY', _map_range(nt, nx, 0.18, 0.19, 0.0, 1.0),
+                                    _map_range(nt, nx, 0.23, 0.24, 1.0, 0.0)))
             elif pattern == "splinter_camo":
                 v1 = _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 1.6), _math(nt, 'MULTIPLY', abs_ny, 1.1))
                 f1 = _math(nt, 'FRACT', v1)
@@ -689,11 +1425,36 @@ def _run_blender_inner(args):
                 m_acc = _math(nt, 'MULTIPLY',
                               _map_range(nt, abs_ny, 0.88, 0.90, 0.0, 1.0),
                               _map_range(nt, abs_ny, 0.93, 0.95, 1.0, 0.0))
-            m_met = _map_range(nt, nx, 0.08, 0.10, 1.0, 0.0)  # rear nozzle metal
         else:
             # Ground vehicle base coat (body / turret / addons)
             low_hull_drk = _map_range(nt, nz, 0.22, 0.25, 1.0, 0.0)
-            if pattern == "splinter_camo":
+            m_met = _map_range(nt, nz, 0.01, 0.02, 0.0, 0.0)
+            if pattern == "digital_pixel_camo":
+                # True 3D seamless multi-scale digital pixel armor camo (inspired by B5 Leopard 2A4 Piksel)
+                m_sec, px_drk, m_acc = _build_digital_pixel_masks(nt, geo.outputs['Position'], cell_macro=0.44, cell_micro=0.16)
+                m_drk = _math(nt, 'MAXIMUM', low_hull_drk, px_drk)
+            elif pattern == "organic_camo":
+                # True 3D soft-edge sprayed two/three-tone military camo (inspired by B1 Fury, B3 Wittmann, B4 Tiger 131)
+                m_sec, oc_drk, m_acc = _build_organic_camo_masks(nt, geo.outputs['Position'], scale=1.10)
+                m_drk = _math(nt, 'MAXIMUM', low_hull_drk, oc_drk)
+            elif pattern == "mecha_hex_livery":
+                # Ground cyber-mecha charcoal armor + metallic hex clusters along flanks & turret cheeks
+                hex_side = _build_mecha_hex_mask(nt, sep_p.outputs['X'], sep_p.outputs['Z'], freq=6.0)
+                hex_top = _build_mecha_hex_mask(nt, sep_p.outputs['X'], sep_p.outputs['Y'], freq=6.0)
+                is_top = _map_range(nt, sep_n.outputs['Z'], 0.55, 0.70, 0.0, 1.0)
+                hex_g = _math(nt, 'ADD', _math(nt, 'MULTIPLY', hex_top, is_top), _math(nt, 'MULTIPLY', hex_side, _math(nt, 'SUBTRACT', 1.0, is_top)))
+                diag = _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 0.8), _math(nt, 'MULTIPLY', nz, 0.9))
+                c_band = _math(nt, 'MULTIPLY', _map_range(nt, diag, 0.45, 0.48, 0.0, 1.0), _map_range(nt, diag, 0.92, 0.96, 1.0, 0.0))
+                m_sec = _map_range(nt, diag, 0.72, 0.74, 0.0, 1.0)
+                m_drk = low_hull_drk
+                m_acc = _math(nt, 'MULTIPLY', hex_g, c_band)
+                m_met = m_acc
+            elif pattern == "bare_metal_paneled":
+                pr = _build_panel_grid_rand(nt, geo.outputs['Position'], cell=(0.62, 0.52, 0.52))
+                m_sec = _map_range(nt, pr, 0.25, 0.75, 0.0, 0.35)
+                m_drk = low_hull_drk
+                m_acc = _math(nt, 'MULTIPLY', _map_range(nt, nz, 0.36, 0.37, 0.0, 1.0), _map_range(nt, nz, 0.39, 0.40, 1.0, 0.0))
+            elif pattern == "splinter_camo":
                 v1 = _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 2.2), _math(nt, 'MULTIPLY', nz, 1.4))
                 v1 = _math(nt, 'ADD', v1, _math(nt, 'MULTIPLY', abs_ny, 1.1))
                 f1 = _math(nt, 'FRACT', v1)
@@ -955,10 +1716,21 @@ def _run_blender_inner(args):
                               _map_range(nt, nz, 0.26, 0.27, 0.0, 1.0),
                               _map_range(nt, nz, 0.285, 0.295, 1.0, 0.0))
                 m_drk = low_hull_drk
-            m_met = _map_range(nt, nz, 0.01, 0.02, 0.0, 0.0) if pattern not in ("dual_lr_split", "ceremonial_livery", "obsidian_ceremonial", "baroque_silver_livery") else m_met
+            if base_coat_cfg.get("hazard_stripes", False) and part_role == "body":
+                # Industrial diagonal hazard stripes along lower side-skirt hem (inspired by A3 Panther Agir & A4 Abrams Noa)
+                armor_z_max_h = min(mx.z, mn.z + 2.75)
+                az_h = _map_range(nt, sep_p.outputs['Z'], mn.z, armor_z_max_h, 0.0, 1.0)
+                hz_band = _math(nt, 'MULTIPLY',
+                                _math(nt, 'MULTIPLY', _map_range(nt, az_h, 0.245, 0.252, 0.0, 1.0), _map_range(nt, az_h, 0.282, 0.290, 1.0, 0.0)),
+                                _map_range(nt, abs_ny, 0.72, 0.78, 0.0, 1.0))
+                hz_diag = _math(nt, 'FRACT', _math(nt, 'ADD', _math(nt, 'MULTIPLY', sep_p.outputs['X'], 5.8), _math(nt, 'MULTIPLY', sep_p.outputs['Z'], 5.8)))
+                hz_bar = _math(nt, 'MULTIPLY', hz_band, _map_range(nt, hz_diag, 0.48, 0.52, 0.0, 1.0))
+                m_drk = _math(nt, 'MAXIMUM', m_drk, hz_band)
+                m_acc = _math(nt, 'MAXIMUM', m_acc, hz_bar)
 
-        # Radial wheels for ground body
-        r_min, w_meta = _build_wheel_rmin(nt, sep_p) if (not is_air and part_role == "body" and wheels) else (None, None)
+        # Radial wheels for ground body (can be disabled via base_coat.use_radial_wheels=false for skirted tracked MBTs)
+        use_rad_wheels = bool(base_coat_cfg.get("use_radial_wheels", True))
+        r_min, w_meta = _build_wheel_rmin(nt, sep_p) if (not is_air and part_role == "body" and wheels and use_rad_wheels) else (None, None)
         if r_min is not None:
             r_tire, y_gate = w_meta
             m_tire_all = _math(nt, 'MULTIPLY', _map_range(nt, r_min, r_tire + 0.020, r_tire + 0.032, 1.0, 0.0), y_gate)
@@ -1004,7 +1776,8 @@ def _run_blender_inner(args):
             col = _mix_col(nt, m_cap, col, c_cap)
         return col
 
-    # ---------------- 1. Bake Base Coats & Zone Masks for All Parts ----------------
+    # ---------------- 1. Bake Base Coats & Zone Masks for All Parts (with Incremental Cache) ----------------
+    cached_parts = job.get("cached_parts") or {}
     manifest = {
         "unit_id": prof["unit_id"],
         "vehicle_type": prof["vehicle_type"],
@@ -1013,6 +1786,7 @@ def _run_blender_inner(args):
         "style": style_key,
         "pbr_preset": job["pbr_preset"],
         "pattern": pattern,
+        "base_cache_key": job.get("base_cache_key"),
         "parts": {},
         "decals": [],
     }
@@ -1032,11 +1806,18 @@ def _run_blender_inner(args):
 
     part_res_lookup = {}
     part_slots_lookup = {}
+    parts_baked = 0
+    parts_cached = 0
 
     for role, prefix, suf, slots, cap_w in part_jobs:
         w, h = _slot_size(slots, cap_w)
         part_res_lookup[role] = (w, h)
         part_slots_lookup[role] = set(slots)
+        if role in cached_parts:
+            manifest["parts"][role] = cached_parts[role]
+            parts_cached += 1
+            print(f"CACHE_HIT_PART: {role} ({w}x{h})")
+            continue
         base_png = out_dir / f"{role}_base_c.png"
         zones_png = out_dir / f"{role}_zones_msk.png"
         bake_node(create_submesh(f"bc_{role}", set(slots)), lambda nt, r=role: _build_base_shader(nt, r, "color"), w, h, base_png, margin=12, is_noncolor=False)
@@ -1055,6 +1836,7 @@ def _run_blender_inner(args):
             bake_node(create_submesh("phys_body", set(slots)), lambda nt: _build_base_shader(nt, "body", "phys"), w, h, phys_png, margin=8, is_noncolor=True)
             p_entry["phys_msk"] = str(phys_png)
         manifest["parts"][role] = p_entry
+        parts_baked += 1
 
     # ---------------- 2. Bake Declarative 3D Projected Decals ----------------
     safe_zones = prof.get("safe_zones") or {}
@@ -1073,10 +1855,21 @@ def _run_blender_inner(args):
             return (0, -1, 0), (0, 0, 1), (-1, 0, 0), 0.55
         return (0, 1, 0), (-0.85, 0, 0.52), (0.52, 0, 0.85), 0.55
 
+    decals_baked = 0
+    decals_cached = 0
     for pdec in job["prepared_decals"]:
         idx = pdec["index"]
         did = pdec["id"]
         dec = pdec["spec"]
+        if pdec.get("cached") and pdec.get("cached_manifest"):
+            dm_cached = dict(pdec["cached_manifest"])
+            dm_cached["z_order"] = int(dec.get("z_order", 10 + idx))
+            dm_cached["allow_uv_conflict"] = bool(dec.get("allow_uv_conflict", False))
+            dm_cached["allow_lr_mirror"] = bool(dec.get("allow_lr_mirror", False))
+            manifest["decals"].append(dm_cached)
+            decals_cached += 1
+            print(f"CACHE_HIT_DECAL: {did}")
+            continue
         zone = str(dec.get("zone") or "engine_deck")
         zi = safe_zones.get(zone)
 
@@ -1250,6 +2043,8 @@ def _run_blender_inner(args):
             "target": target,
             "shape": str(dec.get("shape") or "soft_rect"),
             "placement": placement,
+            "aspect": float(pdec.get("aspect", 1.0)),
+            "cache_key": pdec.get("cache_key"),
             "z_order": int(dec.get("z_order", 10 + idx)),
             "allow_uv_conflict": bool(dec.get("allow_uv_conflict", False)),
             "allow_lr_mirror": bool(dec.get("allow_lr_mirror", False)),
@@ -1257,10 +2052,19 @@ def _run_blender_inner(args):
             "baked_c": str(out_c),
             "baked_m": str(out_m),
         })
+        decals_baked += 1
 
+    manifest["cache_stats"] = {
+        "parts_total": parts_baked + parts_cached,
+        "parts_baked": parts_baked,
+        "parts_cached": parts_cached,
+        "decals_total": decals_baked + decals_cached,
+        "decals_baked": decals_baked,
+        "decals_cached": decals_cached,
+    }
     manifest_path = out_dir / "bake_manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"MANIFEST_SAVED: {manifest_path} (parts={len(manifest['parts'])}, decals={len(manifest['decals'])}, gpu={gpu_backend})")
+    print(f"MANIFEST_SAVED: {manifest_path} (parts={parts_baked}b/{parts_cached}c, decals={decals_baked}b/{decals_cached}c, gpu={gpu_backend})")
 
 
 def main():
@@ -1278,6 +2082,8 @@ def main():
     ap.add_argument("--spec", default=None, help="Path to declarative skin_spec.json")
     ap.add_argument("--out-dir", default=None, help="Output directory for baked layers & manifest")
     ap.add_argument("--res", type=int, default=4096, help="Max texture width for body/turret baking (default 4096)")
+    ap.add_argument("--force", action="store_true", help="Ignore SHA-256 incremental cache and re-bake all parts & decals")
+    ap.add_argument("--brief", action="store_true", help="Compact JSON receipt mode (redirects verbose Blender logs to _logs/)")
     ap.add_argument("--blender-exe", default=None)
     ap.add_argument("--work-dir", default=None)
     args = ap.parse_args(argv)

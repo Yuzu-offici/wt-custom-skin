@@ -15,243 +15,289 @@ Provides:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shutil
 import struct
+import subprocess
+import time
+import zipfile
 import numpy as np
 import cv2
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 
-# ======================== 声明式 12 套 PBR 漆面材质预设 ========================
+def sha256_file(path, chunk_size=1 << 20):
+    """Return lowercase hex SHA-256 digest of a file (or None if missing)."""
+    if not path or not os.path.isfile(path):
+        return None
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            buf = f.read(chunk_size)
+            if not buf:
+                break
+            h.update(buf)
+    return h.hexdigest()
+
+
+def sha256_json(obj):
+    """Deterministic SHA-256 fingerprint for JSON-serializable specs/configs."""
+    raw = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def run_subprocess_logged(cmd, log_path=None, brief=False):
+    """
+    Execute a subprocess cleanly. When brief=True and log_path is provided,
+    redirect verbose child stdout/stderr (e.g. Blender Fra:1 Mem logs) into log_path
+    to keep LLM context compact; on failure, echo the tail 30 lines so errors stay visible.
+    """
+    if brief and log_path:
+        os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
+        with open(log_path, "w", encoding="utf-8", errors="replace") as lf:
+            res = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, check=False)
+        if res.returncode != 0:
+            try:
+                tail = open(log_path, "r", encoding="utf-8", errors="replace").read().splitlines()[-30:]
+                print(f"--- SUBPROCESS FAILED (rc={res.returncode}, log={log_path}) ---")
+                print("\n".join(tail))
+            except Exception:
+                pass
+        return res
+    return subprocess.run(cmd, check=False)
+
+
+# ======================== 声明式 12 套 PBR 漆面材质预设（经 WT Live 20 个高下载涂装实测校准） ========================
 PBR_PRESETS = {
     "gloss_porcelain": {
         "label": "冰瓷钢琴清漆",
         "category": "高光清漆",
         "sample_hex": "#EDF3F8",
-        "desc": "高抛光冰瓷钢琴清漆 × 珠光金属 × 镜面冷银（高明度痛车 / 冰雪 / 白蓝清透风）",
-        "base":     (222.0, 56.0),
-        "accent":   (212.0, 118.0),
-        "dark":     (204.0, 88.0),
-        "art":      (224.0, 42.0),
-        "metal":    (238.0, 235.0),
-        "hub":      (214.0, 148.0),
-        "rubber":   (46.0,  4.0),
-        "wood":     (86.0,  0.0),
-        "ao_base":  0.40,
-        "ao_art":   0.12,
-        "gamma":    0.95,
-        "edge_strength": 0.17,
+        "desc": "高抛光纯介质冰瓷清漆（低金属不发灰）× 镜面冷银/镀金装饰线（高明度痛车 / 冰雪 / 白蓝清透风）",
+        "base":     (196.0, 10.0),
+        "accent":   (198.0, 38.0),
+        "dark":     (176.0, 14.0),
+        "art":      (202.0, 4.0),
+        "metal":    (234.0, 232.0),
+        "hub":      (204.0, 148.0),
+        "rubber":   (42.0,  2.0),
+        "wood":     (76.0,  0.0),
+        "ao_base":  0.38,
+        "ao_art":   0.11,
+        "gamma":    0.96,
+        "edge_strength": 0.14,
         "edge_col": (0.92, 0.96, 1.00),
     },
     "gloss_metallic": {
         "label": "豪华珠光金属",
         "category": "高光清漆",
         "sample_hex": "#2B56C8",
-        "desc": "豪华抛光金属珠光漆 × 镜面香槟金镀层（深蓝 / 星空 / 暗黑礼服 / 奢华黑金风）",
-        "base":     (208.0, 96.0),
-        "accent":   (212.0, 112.0),
-        "dark":     (202.0, 86.0),
-        "art":      (224.0, 38.0),
+        "desc": "豪华金属珠光漆 × 镜面香槟金镀层 × 纯介质清透立绘区（深蓝 / 星空 / 暗黑礼服 / 奢华黑金风）",
+        "base":     (194.0, 74.0),
+        "accent":   (204.0, 96.0),
+        "dark":     (178.0, 56.0),
+        "art":      (196.0, 6.0),
         "metal":    (232.0, 228.0),
-        "hub":      (210.0, 142.0),
-        "rubber":   (56.0,  6.0),
-        "wood":     (82.0,  0.0),
-        "ao_base":  0.44,
-        "ao_art":   0.14,
-        "gamma":    0.93,
-        "edge_strength": 0.18,
+        "hub":      (204.0, 142.0),
+        "rubber":   (48.0,  4.0),
+        "wood":     (76.0,  0.0),
+        "ao_base":  0.42,
+        "ao_art":   0.13,
+        "gamma":    0.94,
+        "edge_strength": 0.16,
         "edge_col": (0.93, 0.91, 0.86),
     },
     "candy_clearcoat": {
         "label": "糖果电镀清漆",
         "category": "高光清漆",
         "sample_hex": "#D9386A",
-        "desc": "镜面级超跑糖果清漆 × 高金属底漆（樱粉 / 赤红 / 赛车拉花 / 高饱和痛车）",
-        "base":     (236.0, 148.0),
-        "accent":   (238.0, 168.0),
-        "dark":     (218.0, 112.0),
-        "art":      (230.0, 44.0),
-        "metal":    (244.0, 240.0),
-        "hub":      (226.0, 186.0),
-        "rubber":   (44.0,  4.0),
-        "wood":     (88.0,  0.0),
-        "ao_base":  0.36,
+        "desc": "超跑糖果清漆 × 金属颗粒底漆 × 纯介质通透角色立绘（樱粉 / 赤红 / 赛车拉花 / 高饱和痛车）",
+        "base":     (224.0, 108.0),
+        "accent":   (228.0, 128.0),
+        "dark":     (198.0, 68.0),
+        "art":      (212.0, 6.0),
+        "metal":    (242.0, 238.0),
+        "hub":      (220.0, 182.0),
+        "rubber":   (40.0,  2.0),
+        "wood":     (80.0,  0.0),
+        "ao_base":  0.35,
         "ao_art":   0.10,
-        "gamma":    0.94,
-        "edge_strength": 0.19,
+        "gamma":    0.95,
+        "edge_strength": 0.16,
         "edge_col": (1.00, 0.94, 0.97),
     },
     "ceramic_pastel": {
         "label": "奶油釉面微光",
         "category": "高光清漆",
         "sample_hex": "#F5D9E6",
-        "desc": "温润低金属瓷釉光泽 × 极浅 AO 不脏肤色（马卡龙 / 水彩手绘 / 治愈粉彩痛车）",
-        "base":     (188.0, 18.0),
-        "accent":   (192.0, 28.0),
-        "dark":     (172.0, 24.0),
-        "art":      (204.0, 16.0),
-        "metal":    (220.0, 212.0),
-        "hub":      (196.0, 108.0),
-        "rubber":   (48.0,  4.0),
-        "wood":     (84.0,  0.0),
-        "ao_base":  0.34,
-        "ao_art":   0.09,
-        "gamma":    0.96,
-        "edge_strength": 0.11,
+        "desc": "温润纯介质瓷釉光泽（零金属不脏肤色）× 极浅 AO（马卡龙 / 水彩手绘 / 治愈粉彩痛车）",
+        "base":     (176.0, 4.0),
+        "accent":   (182.0, 10.0),
+        "dark":     (156.0, 6.0),
+        "art":      (184.0, 0.0),
+        "metal":    (216.0, 212.0),
+        "hub":      (188.0, 108.0),
+        "rubber":   (44.0,  2.0),
+        "wood":     (78.0,  0.0),
+        "ao_base":  0.32,
+        "ao_art":   0.08,
+        "gamma":    0.97,
+        "edge_strength": 0.10,
         "edge_col": (0.98, 0.95, 0.96),
     },
     "air_itasha_silk": {
         "label": "航空丝缎痛机漆",
         "category": "空战专用",
         "sample_hex": "#DCE6F2",
-        "desc": "空战强光校准丝缎航空漆（高空直射不过曝泛白，保留机翼立绘通透度 × 哑光雷达罩 × 高金属尾喷口）",
-        "base":     (174.0, 34.0),
-        "accent":   (182.0, 62.0),
-        "dark":     (78.0,  6.0),     # 雷达罩 / 防眩光罩哑光
-        "art":      (188.0, 20.0),    # 机背与垂尾立绘区：丝缎高光不反白遮脸
-        "metal":    (230.0, 232.0),   # 尾喷口 / 航炮口 / 起落架支柱裸金属
-        "hub":      (192.0, 168.0),
-        "rubber":   (42.0,  4.0),
-        "wood":     (64.0,  0.0),
-        "ao_base":  0.38,
-        "ao_art":   0.10,
-        "gamma":    0.97,
-        "edge_strength": 0.10,
+        "desc": "参照 WT Live 前五高下载痛机（F-4/F-15/F-14/MiG-21）实测校准：纯介质丝缎漆（R=138/B=0）防高空泛白 × 哑光雷达罩 × 裸金属喷口",
+        "base":     (138.0, 0.0),
+        "accent":   (156.0, 12.0),
+        "dark":     (72.0,  0.0),     # 雷达罩 / 防眩光罩哑光纯介质
+        "art":      (146.0, 0.0),     # 机背与垂尾立绘区：实测 R=102..145, B=0 通透不反白不灰脸
+        "metal":    (212.0, 224.0),   # 尾喷口 / 航炮口 / 起落架支柱裸金属
+        "hub":      (182.0, 168.0),
+        "rubber":   (40.0,  2.0),
+        "wood":     (60.0,  0.0),
+        "ao_base":  0.36,
+        "ao_art":   0.09,
+        "gamma":    0.98,
+        "edge_strength": 0.08,
         "edge_col": (0.90, 0.94, 0.98),
     },
     "air_stealth_ram": {
         "label": "五代机吸波隐身",
         "category": "空战专用",
         "sample_hex": "#545A62",
-        "desc": "参照实机 F-35/J-20 吸波涂层（RAM）实测校准：细腻半哑低金属（R=114/B=32）× 锯齿口盖光泽层次",
-        "base":     (114.0, 32.0),
-        "accent":   (132.0, 48.0),
-        "dark":     (84.0,  14.0),
-        "art":      (148.0, 22.0),
-        "metal":    (216.0, 226.0),
-        "hub":      (144.0, 96.0),
-        "rubber":   (38.0,  3.0),
-        "wood":     (54.0,  0.0),
+        "desc": "参照实机 F-35/Su-57/F/A-18 低可视隐身涂层实测校准：低金属哑缎吸波漆（R=104/B=14）× 锯齿口盖与尾喷口光泽反差",
+        "base":     (104.0, 14.0),
+        "accent":   (132.0, 28.0),
+        "dark":     (74.0,  4.0),
+        "art":      (128.0, 0.0),
+        "metal":    (206.0, 220.0),
+        "hub":      (138.0, 96.0),
+        "rubber":   (36.0,  2.0),
+        "wood":     (50.0,  0.0),
         "ao_base":  0.46,
-        "ao_art":   0.18,
+        "ao_art":   0.16,
         "gamma":    1.00,
-        "edge_strength": 0.12,
+        "edge_strength": 0.11,
         "edge_col": (0.76, 0.80, 0.85),
     },
     "anodized_titanium": {
         "label": "阳极氧化钛金",
         "category": "金属机能",
         "sample_hex": "#4E5D72",
-        "desc": "丝缎感高金属钛合金表面 × 冷峻锐利棱边（赛博机甲 / 科幻重工 / 未来战术风）",
-        "base":     (176.0, 214.0),
-        "accent":   (186.0, 224.0),
-        "dark":     (154.0, 188.0),
-        "art":      (194.0, 34.0),
-        "metal":    (226.0, 240.0),
-        "hub":      (192.0, 218.0),
-        "rubber":   (42.0,  4.0),
-        "wood":     (68.0,  0.0),
-        "ao_base":  0.52,
-        "ao_art":   0.18,
+        "desc": "参照 WT Live 冠军 MECHA2077 强 PBR 材质反差校准：半哑结构底甲（R=96/B=16）× 高光高金属蜂巢/切块（R=186/B=192）",
+        "base":     (96.0,  16.0),
+        "accent":   (186.0, 192.0),
+        "dark":     (78.0,  8.0),
+        "art":      (152.0, 0.0),
+        "metal":    (218.0, 232.0),
+        "hub":      (184.0, 206.0),
+        "rubber":   (38.0,  2.0),
+        "wood":     (64.0,  0.0),
+        "ao_base":  0.50,
+        "ao_art":   0.16,
         "gamma":    0.98,
-        "edge_strength": 0.21,
-        "edge_col": (0.82, 0.92, 1.00),
+        "edge_strength": 0.19,
+        "edge_col": (0.84, 0.92, 1.00),
     },
     "bare_aluminum": {
         "label": "拉丝原铝蒙皮",
         "category": "金属机能",
         "sample_hex": "#C8D0D8",
-        "desc": "自然拉丝航空原铝蒙皮 × 高金属反射（冷战喷气机 / 二战银翼战机 / 裸金属机身）",
-        "base":     (196.0, 226.0),
-        "accent":   (184.0, 96.0),
-        "dark":     (168.0, 198.0),
-        "art":      (198.0, 32.0),
-        "metal":    (234.0, 242.0),
-        "hub":      (204.0, 222.0),
-        "rubber":   (42.0,  4.0),
-        "wood":     (70.0,  0.0),
-        "ao_base":  0.48,
-        "ao_art":   0.16,
-        "gamma":    0.97,
-        "edge_strength": 0.16,
+        "desc": "参照 8K 哈特曼佩刀实测校准：真实拉丝缎面航空原铝（R=82/B=204）× 哑光纯介质涂漆识别带与机徽（R=64/B=4）",
+        "base":     (82.0,  204.0),
+        "accent":   (64.0,  4.0),     # 涂漆识别带/闪电带为哑光纯介质，与裸铝形成强烈材质反差
+        "dark":     (48.0,  0.0),     # 哑光黑机鼻郁金香 / 防眩光罩
+        "art":      (76.0,  2.0),
+        "metal":    (128.0, 224.0),   # 抛光不锈钢进气唇/尾喷口
+        "hub":      (112.0, 198.0),
+        "rubber":   (36.0,  2.0),
+        "wood":     (64.0,  0.0),
+        "ao_base":  0.44,
+        "ao_art":   0.14,
+        "gamma":    0.98,
+        "edge_strength": 0.14,
         "edge_col": (0.94, 0.96, 0.98),
     },
     "tactical_satin": {
         "label": "机能半哑烤漆",
         "category": "金属机能",
         "sample_hex": "#2E3A4A",
-        "desc": "工业机能半哑光烤漆 × 丝缎立绘 × 拉丝哑金（现代战术迷彩 / 罗德岛工业风）",
-        "base":     (146.0, 48.0),
-        "accent":   (152.0, 56.0),
-        "dark":     (138.0, 44.0),
-        "art":      (182.0, 24.0),
-        "metal":    (178.0, 192.0),
-        "hub":      (156.0, 92.0),
-        "rubber":   (48.0,  4.0),
-        "wood":     (62.0,  0.0),
-        "ao_base":  0.58,
-        "ao_art":   0.22,
+        "desc": "现代军用半哑烤漆（纯介质低金属）× 丝缎立绘 × 拉丝金属结构件（现代数码迷彩 / 罗德岛工业风）",
+        "base":     (128.0, 6.0),
+        "accent":   (142.0, 16.0),
+        "dark":     (102.0, 4.0),
+        "art":      (148.0, 0.0),
+        "metal":    (176.0, 196.0),
+        "hub":      (142.0, 92.0),
+        "rubber":   (42.0,  2.0),
+        "wood":     (58.0,  0.0),
+        "ao_base":  0.54,
+        "ao_art":   0.18,
         "gamma":    1.00,
-        "edge_strength": 0.14,
+        "edge_strength": 0.13,
         "edge_col": (0.80, 0.86, 0.92),
     },
     "carbon_stealth": {
         "label": "碳纤暗夜隐身",
         "category": "暗夜隐身",
         "sample_hex": "#1B2028",
-        "desc": "深邃微缎黑漆 × 镜面金银细边反差（暗夜黑武士 / 隐身战机 / 极简黑金风）",
-        "base":     (126.0, 62.0),
-        "accent":   (198.0, 184.0),
-        "dark":     (108.0, 46.0),
-        "art":      (192.0, 28.0),
-        "metal":    (228.0, 226.0),
-        "hub":      (168.0, 152.0),
-        "rubber":   (40.0,  3.0),
-        "wood":     (58.0,  0.0),
-        "ao_base":  0.54,
-        "ao_art":   0.18,
+        "desc": "深邃哑缎黑漆（B=8）× 镜面香槟金/冷银高金属切边（R=198/B=192）强光泽反差（暗夜黑武士 / 极简黑金风）",
+        "base":     (94.0,  8.0),
+        "accent":   (198.0, 192.0),
+        "dark":     (68.0,  4.0),
+        "art":      (158.0, 0.0),
+        "metal":    (224.0, 228.0),
+        "hub":      (162.0, 152.0),
+        "rubber":   (36.0,  2.0),
+        "wood":     (54.0,  0.0),
+        "ao_base":  0.50,
+        "ao_art":   0.15,
         "gamma":    0.98,
-        "edge_strength": 0.16,
+        "edge_strength": 0.15,
         "edge_col": (0.92, 0.84, 0.64),
     },
     "weathered_matte": {
         "label": "写实军用哑光",
         "category": "写实战场",
         "sample_hex": "#4A5448",
-        "desc": "写实军用低反光哑光漆 × 露钢棱边旧化（历史考证涂装 / 现代陆军实战风）",
-        "base":     (92.0,  22.0),
-        "accent":   (96.0,  26.0),
-        "dark":     (82.0,  20.0),
-        "art":      (118.0, 14.0),
-        "metal":    (168.0, 198.0),
-        "hub":      (110.0, 68.0),
-        "rubber":   (38.0,  2.0),
-        "wood":     (54.0,  0.0),
-        "ao_base":  0.66,
-        "ao_art":   0.32,
+        "desc": "参照博温顿虎131与海军海盗旗实测校准：纯介质军用哑漆（R=86/B=0）× 露钢掉漆棱边（B=204）与真实微光起伏",
+        "base":     (86.0,  0.0),
+        "accent":   (96.0,  0.0),
+        "dark":     (62.0,  0.0),
+        "art":      (94.0,  0.0),
+        "metal":    (158.0, 204.0),
+        "hub":      (96.0,  48.0),
+        "rubber":   (34.0,  0.0),
+        "wood":     (48.0,  0.0),
+        "ao_base":  0.64,
+        "ao_art":   0.28,
         "gamma":    1.00,
-        "edge_strength": 0.20,
+        "edge_strength": 0.18,
         "edge_col": (0.74, 0.76, 0.78),
     },
     "desert_dusty": {
         "label": "沙尘战损重旧化",
         "category": "写实战场",
         "sample_hex": "#A89372",
-        "desc": "极低反光粗颗粒哑光 × 强 3D AO 阴影 × 暖砂砾棱边磨损（沙漠 / 严寒 / 重战损风）",
-        "base":     (64.0,  12.0),
-        "accent":   (72.0,  16.0),
-        "dark":     (58.0,  10.0),
-        "art":      (94.0,  10.0),
-        "metal":    (148.0, 176.0),
-        "hub":      (86.0,  48.0),
-        "rubber":   (32.0,  2.0),
-        "wood":     (48.0,  0.0),
-        "ao_base":  0.72,
-        "ao_art":   0.38,
+        "desc": "极低反光纯介质粗哑光（R=54/B=0）× 强 3D AO 积灰 × 暖砂砾棱边磨损（沙漠 / 严寒 / 重战损史实风）",
+        "base":     (54.0,  0.0),
+        "accent":   (64.0,  0.0),
+        "dark":     (44.0,  0.0),
+        "art":      (72.0,  0.0),
+        "metal":    (138.0, 186.0),
+        "hub":      (76.0,  36.0),
+        "rubber":   (28.0,  0.0),
+        "wood":     (42.0,  0.0),
+        "ao_base":  0.70,
+        "ao_art":   0.34,
         "gamma":    1.02,
-        "edge_strength": 0.24,
+        "edge_strength": 0.22,
         "edge_col": (0.82, 0.76, 0.66),
     },
 }
@@ -799,12 +845,80 @@ def apply_3d_ao_and_edge(
     return np.clip(out, 0.0, 1.0)
 
 
-def write_dx9_dds(rgb_or_bgra, out_path, is_bgra=False, vehicle_type="ground", alpha_val=None, alpha_mask=None):
+def apply_historical_weathering(
+    col, ao_3d, edge_wear=None, art_mask=None,
+    panel_variation=0.0, chipping_strength=0.0, dirt_strength=0.0, grime_strength=0.0,
+    dirt_color=(0.30, 0.26, 0.20), chip_color=(0.66, 0.68, 0.71), seed=42
+):
+    """
+    面向史实/战术/原铝涂装的物理联动旧化后处理引擎（经 WT Live B1-B4/D3/D5 样本拆解校准）：
+      - panel_variation : 蒙皮/装甲分板微色差与光滑度微起伏（消除塑料平面感，复刻 D5/D3）
+      - chipping_strength : 沿 3D 棱边生成不规则金属掉漆露钢，并输出 chip_metal_mask 联动 _n.dds 金属度
+      - dirt_strength : 沿低 AO 缝隙与中低频斑驳叠加战地积灰/尘泥，并输出 dirt_rough_mask 联动降低 _n.dds 光滑度
+      - grime_strength : 沿深缝隙/螺丝孔强化真实油泥暗影（复刻 D3 舰载机/B2 战地旧化）
+    返回 (out_rgb, chip_mask, dirt_mask, panel_var_signed[-1..+1])
+    """
+    h, w = col.shape[:2]
+    rng = np.random.default_rng(int(seed))
+    out = col.astype(np.float32).copy()
+    not_art = (1.0 - np.clip(art_mask, 0.0, 1.0)) if art_mask is not None else np.ones((h, w), dtype=np.float32)
+
+    # 1. Per-panel tonal & roughness variation (quantized multi-scale rectangular cells)
+    panel_signed = np.zeros((h, w), dtype=np.float32)
+    if panel_variation > 1e-4:
+        gy1, gx1 = max(8, h // 128), max(8, w // 128)
+        gy2, gx2 = max(16, h // 48), max(16, w // 48)
+        c1 = rng.uniform(-1.0, 1.0, (gy1, gx1)).astype(np.float32)
+        c2 = rng.uniform(-1.0, 1.0, (gy2, gx2)).astype(np.float32)
+        p1 = cv2.resize(c1, (w, h), interpolation=cv2.INTER_NEAREST)
+        p2 = cv2.resize(c2, (w, h), interpolation=cv2.INTER_NEAREST)
+        panel_signed = cv2.GaussianBlur(0.65 * p1 + 0.35 * p2, (5, 5), 0) * not_art
+        out = out * (1.0 + panel_signed[:, :, None] * float(panel_variation))
+
+    # 2. Crevice grime / oil wash (anchored to real Cycles 3D AO cavities)
+    dirt_mask = np.zeros((h, w), dtype=np.float32)
+    if grime_strength > 1e-4:
+        crevice = np.clip((0.78 - ao_3d) / 0.55, 0.0, 1.0)
+        n_mid = cv2.resize(rng.uniform(0.4, 1.0, (max(16, h // 24), max(16, w // 24))).astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+        grime = np.clip(crevice * n_mid * float(grime_strength), 0.0, 0.72) * not_art
+        out = out * (1.0 - grime[:, :, None] * 0.65)
+        dirt_mask = np.maximum(dirt_mask, grime * 0.75)
+
+    # 3. Field dust / mud mottling (low-frequency + crevice accumulation)
+    if dirt_strength > 1e-4:
+        n_lo = cv2.resize(rng.uniform(0.0, 1.0, (max(12, h // 64), max(12, w // 64))).astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
+        n_hi = cv2.resize(rng.uniform(0.0, 1.0, (max(32, h // 12), max(32, w // 12))).astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+        dust_noise = np.clip(0.62 * n_lo + 0.38 * n_hi, 0.0, 1.0)
+        crevice_bias = np.clip((0.92 - ao_3d) * 1.15 + 0.25, 0.0, 1.0)
+        d_m = np.clip((dust_noise - 0.32) * 1.65, 0.0, 1.0) * crevice_bias * float(dirt_strength) * not_art
+        d_col = np.array(dirt_color, dtype=np.float32)[None, None, :]
+        out = out * (1.0 - d_m[:, :, None]) + d_col * d_m[:, :, None]
+        dirt_mask = np.clip(np.maximum(dirt_mask, d_m), 0.0, 1.0)
+
+    # 4. Irregular bare-steel edge chipping (modulates 3D Cycles edge_wear with crisp micro-noise)
+    chip_mask = np.zeros((h, w), dtype=np.float32)
+    if chipping_strength > 1e-4 and edge_wear is not None:
+        n_chip_lo = cv2.resize(rng.uniform(0.0, 1.0, (max(32, h // 16), max(32, w // 16))).astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+        n_chip_hi = cv2.resize(rng.uniform(0.0, 1.0, (max(64, h // 4), max(64, w // 4))).astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+        chip_sig = edge_wear * (0.55 * n_chip_lo + 0.45 * n_chip_hi)
+        chip_mask = np.clip((chip_sig - 0.16) * 3.8, 0.0, 1.0) * float(chipping_strength) * not_art
+        c_col = np.array(chip_color, dtype=np.float32)[None, None, :]
+        out = out * (1.0 - chip_mask[:, :, None]) + c_col * chip_mask[:, :, None]
+
+    return np.clip(out, 0.0, 1.0), np.clip(chip_mask, 0.0, 1.0), np.clip(dirt_mask, 0.0, 1.0), panel_signed
+
+
+def write_dx9_dds(
+    rgb_or_bgra, out_path, is_bgra=False, vehicle_type="ground",
+    alpha_val=None, alpha_mask=None, generate_mipmaps=True
+):
     """
     输出战雷 100% 兼容的 128 字节经典 DX9 A8R8G8B8 未压缩 DDS（无 DX10 扩展头）。
     - ground 陆战载具 _c.dds 自动采用 alpha_val=0（100% 覆盖默认平铺迷彩）
     - air 空战载具 _c.dds / _a.dds 自动采用 alpha_val=255（完全不透明）
     - alpha_mask: 可选 2D uint8/float [0..1] 阵列，用于 net_* 铁丝网/伪装网/光学镜片保留原始镂空 Alpha！
+    - generate_mipmaps: 默认 True，逐级生成完整 DX9 Mipmap 链（dwFlags=0x2100F, caps1=0x401008），
+      彻底消除远距与斜视角下细条纹、数码像素迷彩和文字的闪烁与摩尔纹。
     """
     if alpha_val is None:
         alpha_val = 0 if vehicle_type == "ground" else 255
@@ -827,19 +941,33 @@ def write_dx9_dds(rgb_or_bgra, out_path, is_bgra=False, vehicle_type="ground", a
         bgra = rgb_or_bgra
         h, w, _ = bgra.shape
 
+    mips = [bgra]
+    if generate_mipmaps and max(w, h) > 1:
+        cur = bgra
+        cw, ch = w, h
+        while cw > 1 or ch > 1:
+            nw, nh = max(1, cw // 2), max(1, ch // 2)
+            cur = cv2.resize(cur, (nw, nh), interpolation=cv2.INTER_AREA)
+            mips.append(cur)
+            cw, ch = nw, nh
+
+    mip_count = len(mips)
     dwFlags = 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | 0x20000
+    # Verified byte-exact against War Thunder A8R8G8B8 mipmapped skins (caps1 = 0x401008 when mip_count > 1)
+    dwCaps1 = 0x401008 if mip_count > 1 else 0x1000
     header = b'DDS ' + struct.pack(
         '<7I11I8I5I',
-        124, dwFlags, h, w, w * 4, 0, 1,
+        124, dwFlags, h, w, w * 4, 0, mip_count,
         *((0,) * 11),
         32, 0x41, 0, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000,
-        0x1000, 0, 0, 0, 0
+        dwCaps1, 0, 0, 0, 0
     )
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, 'wb') as f:
         f.write(header)
-        f.write(bgra.tobytes())
-    print(f"WROTE DX9 DDS: {os.path.basename(out_path)} ({w}x{h}, {os.path.getsize(out_path)//1024} KB)")
+        for m in mips:
+            f.write(m.tobytes())
+    print(f"WROTE DX9 DDS: {os.path.basename(out_path)} ({w}x{h}, mips={mip_count}, {os.path.getsize(out_path)//1024} KB)")
 
 
 def build_normal_dds_from_preset(
@@ -847,11 +975,18 @@ def build_normal_dds_from_preset(
     preset="gloss_porcelain",
     accent_mask=None, dark_mask=None, art_mask=None,
     metal_mask=None, hub_mask=None, rubber_mask=None, wood_mask=None,
-    edge_mask=None, mech_preserve_mask=None, flip_normal_y=False
+    edge_mask=None, mech_preserve_mask=None, preserve_native_mask=None,
+    flip_normal_y=False,
+    panel_var_mask=None, dirt_mask=None, chip_mask=None, generate_mipmaps=True
 ):
     """
     基于 wt-unpack 导出的 *_n_normal.png 与 *_n_metal_rough.png，按声明式 PBR 预设无损重构 DX9 _n.dds。
-    若传入 mech_preserve_mask（空战起落架舱/尾喷口等机械保护区），则在该区域平滑保留原版金属度与光滑度。
+    支持：
+      - mech_preserve_mask: 空战起落架舱/尾喷口保护区平滑保留原版金属度与光滑度
+      - preserve_native_mask: 声明式原生区域保护（在 Mipmap 生成前完整恢复原版光滑度、金属度与未平滑法线）
+      - panel_var_mask: 分板光泽微起伏（[-1..+1]，复刻实机蒙皮板间反光差）
+      - dirt_mask: 战地泥尘/烟熏区域局部压低光滑度 R 并将金属度 B 压为 0
+      - chip_mask: 写实掉漆露钢区域局部拉升至裸金属（B=metal, R=metal）
     """
     p = get_pbr_preset(preset) if isinstance(preset, str) else preset
     tw, th = target_size
@@ -860,7 +995,7 @@ def build_normal_dds_from_preset(
 
     orig_met = mr_rgb[:, :, 2]
     orig_sm = 255.0 - mr_rgb[:, :, 1]
-    r_micro = (orig_sm - cv2.GaussianBlur(orig_sm, (0, 0), sigmaX=8)) * 0.08
+    r_micro = (orig_sm - cv2.GaussianBlur(orig_sm, (0, 0), sigmaX=8)) * 0.10
 
     R = np.full((th, tw), p["base"][0], dtype=np.float32) + r_micro
     B = np.full((th, tw), p["base"][1], dtype=np.float32)
@@ -877,14 +1012,26 @@ def build_normal_dds_from_preset(
     _apply(accent_mask, p["accent"])
     _apply(art_mask, p["art"])
 
-    # 原生裸金属件 + 倒角高光 + 自定义金属件
+    # 原生裸金属件 + 倒角高光 + 自定义金属件 + 写实掉漆露钢
     bare = np.clip((orig_met - 180.0) / 35.0, 0.0, 1.0)
     m_all = bare
     if edge_mask is not None:
         m_all = np.clip(m_all + edge_mask * 0.45 * (1.0 - (art_mask if art_mask is not None else 0.0)), 0.0, 1.0)
+    if chip_mask is not None:
+        m_all = np.clip(np.maximum(m_all, chip_mask), 0.0, 1.0)
     if metal_mask is not None:
         m_all = np.clip(np.maximum(m_all, metal_mask), 0.0, 1.0)
     _apply(m_all, p["metal"])
+
+    # 蒙皮分板光泽微起伏（复刻顶级史实/金属涂装 R_std=20..40 的自然质感）
+    if panel_var_mask is not None:
+        R = R + panel_var_mask * 18.0
+
+    # 战地积灰/烟熏局部降低光滑度并抑制金属反光
+    if dirt_mask is not None:
+        dm = np.clip(dirt_mask, 0.0, 1.0)
+        R = R * (1.0 - dm * 0.58) + 28.0 * (dm * 0.58)
+        B = B * (1.0 - dm * 0.90)
 
     # 橡胶胎优先覆盖，随后叠加金属轮毂与镜面光环
     _apply(rubber_mask, p["rubber"])
@@ -893,27 +1040,41 @@ def build_normal_dds_from_preset(
     if metal_mask is not None and hub_mask is not None:
         _apply(np.clip(metal_mask * hub_mask, 0.0, 1.0), p["metal"])
 
-    # 空战机械内腔/尾喷口保护区：平滑保留原版金属度与光滑度
-    if mech_preserve_mask is not None:
-        mp = np.clip(mech_preserve_mask, 0.0, 1.0)
-        R = R * (1.0 - mp) + orig_sm * mp
-        B = B * (1.0 - mp) + orig_met * mp
+    # 空战机械内腔/尾喷口保护区 + 声明式原生区域保护：在 Mipmap 生成前完整恢复原版光滑度、金属度与原版法线
+    combined_preserve = None
+    if mech_preserve_mask is not None and preserve_native_mask is not None:
+        combined_preserve = np.clip(np.maximum(mech_preserve_mask, preserve_native_mask), 0.0, 1.0)
+    elif mech_preserve_mask is not None:
+        combined_preserve = np.clip(mech_preserve_mask, 0.0, 1.0)
+    elif preserve_native_mask is not None:
+        combined_preserve = np.clip(preserve_native_mask, 0.0, 1.0)
 
-    ny = (255 - n_rgb[:, :, 1]) if flip_normal_y else n_rgb[:, :, 1]
-    nx = n_rgb[:, :, 0]
+    if combined_preserve is not None:
+        R = R * (1.0 - combined_preserve) + orig_sm * combined_preserve
+        B = B * (1.0 - combined_preserve) + orig_met * combined_preserve
+
+    ny_raw = (255 - n_rgb[:, :, 1]) if flip_normal_y else n_rgb[:, :, 1]
+    nx_raw = n_rgb[:, :, 0]
+    nx, ny = nx_raw, ny_raw
     norm_str = float(p.get("normal_strength", 1.0)) if isinstance(p, dict) else 1.0
     if norm_str < 0.99:
         # Preserve bold armor panel seams & rivets while smoothing tiny gritty paint-chip micro-noise under gloss clearcoats
-        nx_f = cv2.bilateralFilter(nx, d=5, sigmaColor=22, sigmaSpace=5).astype(np.float32)
-        ny_f = cv2.bilateralFilter(ny, d=5, sigmaColor=22, sigmaSpace=5).astype(np.float32)
-        nx = np.clip(128.0 + (nx_f - 128.0) * norm_str, 0, 255).astype(np.uint8)
-        ny = np.clip(128.0 + (ny_f - 128.0) * norm_str, 0, 255).astype(np.uint8)
+        nx_f = cv2.bilateralFilter(nx_raw, d=5, sigmaColor=22, sigmaSpace=5).astype(np.float32)
+        ny_f = cv2.bilateralFilter(ny_raw, d=5, sigmaColor=22, sigmaSpace=5).astype(np.float32)
+        nx_s = np.clip(128.0 + (nx_f - 128.0) * norm_str, 0, 255)
+        ny_s = np.clip(128.0 + (ny_f - 128.0) * norm_str, 0, 255)
+        if combined_preserve is not None:
+            nx = np.clip(nx_s * (1.0 - combined_preserve) + nx_raw.astype(np.float32) * combined_preserve, 0, 255).astype(np.uint8)
+            ny = np.clip(ny_s * (1.0 - combined_preserve) + ny_raw.astype(np.float32) * combined_preserve, 0, 255).astype(np.uint8)
+        else:
+            nx = nx_s.astype(np.uint8)
+            ny = ny_s.astype(np.uint8)
     bgra = np.empty((th, tw, 4), dtype=np.uint8)
     bgra[:, :, 0] = np.clip(B, 0, 248).astype(np.uint8)    # B = Metallic
     bgra[:, :, 1] = ny                                      # G = NormalY
     bgra[:, :, 2] = np.clip(R, 12, 248).astype(np.uint8)   # R = Smoothness
     bgra[:, :, 3] = nx                                      # A = NormalX
-    write_dx9_dds(bgra, out_n_path, is_bgra=True)
+    write_dx9_dds(bgra, out_n_path, is_bgra=True, generate_mipmaps=generate_mipmaps)
 
 
 def write_clean_aircraft_detail_overrides(skin_dir, size=512):
@@ -942,6 +1103,463 @@ def write_clean_aircraft_detail_overrides(skin_dir, size=512):
         ("aircraft_metal_detail_c*", "aircraft_metal_detail_c.dds"),
         ("aircraft_metal_scratch_detail_c*", "aircraft_metal_detail_c.dds"),
     ]
+
+
+def generate_aircraft_afterburner_texture(
+    skin_dir, accent_rgb=(90, 195, 255), trim_rgb=(240, 248, 255),
+    mode="theme", size=1024, generate_mipmaps=True
+):
+    """
+    生成战机自定义加力尾焰贴图（对照 WT Live C1/C2/C4/D1/D5 实测 4 行动画 UV 布局）：
+      - mode="theme": 生成 4 帧马赫激波钻石尾焰（左半 x∈[0.01..0.52]）+ 径向喷口火焰环（右半 x≈0.86），
+                      自动匹配整机 accent_stripe / trim_highlight 主题色并带白热等离子核。
+      - mode="none" : 生成 4×4 全透明 no_jet_flame.dds（适配 F-86 / MiG-15 等早期无加力喷气机史实涂装）。
+    返回可直接并入 write_skin_blk(replace_pairs=...) 的替换对列表。
+    """
+    os.makedirs(skin_dir, exist_ok=True)
+    if str(mode).lower() == "none":
+        bgra = np.zeros((4, 4, 4), dtype=np.uint8)
+        bgra[:, :, 0:3] = 255
+        out_p = os.path.join(skin_dir, "no_jet_flame.dds")
+        write_dx9_dds(bgra, out_p, is_bgra=True, generate_mipmaps=generate_mipmaps)
+        return [("jet_flame*", "no_jet_flame.dds"), ("jet_flame_diamonds*", "no_jet_flame.dds")]
+
+    S = int(size)
+    row_h = S // 4
+    acc = np.array([c / 255.0 for c in accent_rgb], dtype=np.float32)
+    # Boost saturation slightly so afterburner flame stays vivid against bright daytime sky
+    acc_max = max(float(acc.max()), 1e-4)
+    acc = np.clip(acc / acc_max, 0.0, 1.0)
+    core = np.array([min(1.0, c / 255.0 * 0.45 + 0.58) for c in (trim_rgb or (255, 255, 255))], dtype=np.float32)
+
+    canvas_rgb = np.zeros((S, S, 3), dtype=np.float32)
+    canvas_a = np.zeros((S, S), dtype=np.float32)
+
+    for row in range(4):
+        y0, y1 = row * row_h, (row + 1) * row_h
+        yy, xx = np.mgrid[0:row_h, 0:S].astype(np.float32)
+        u = xx / float(S)
+        v = (yy / float(row_h)) * 2.0 - 1.0  # [-1..1] centered on flame axis
+        phase = row * 0.25
+
+        # 1. Left plume: tapered Mach shock diamonds (u in [0.01..0.52])
+        plume_t = np.clip((u - 0.01) / 0.50, 0.0, 1.0)
+        in_plume = ((u >= 0.01) & (u <= 0.52)).astype(np.float32)
+        half_w = 0.44 * (1.0 - 0.52 * plume_t) + 0.04
+        rad_v = np.abs(v) / np.maximum(half_w, 0.02)
+        radial_env = np.exp(-2.1 * rad_v * rad_v)
+        # 5 crisp oscillating Mach shock diamonds along exhaust axis
+        diamonds = 0.48 + 0.52 * np.power(np.clip(np.cos((plume_t * 5.2 - phase * 0.35) * np.pi), 0.0, 1.0), 1.5)
+        taper = np.power(1.0 - plume_t, 0.85) * np.clip(plume_t / 0.03, 0.0, 1.0)
+        plume_i = in_plume * radial_env * diamonds * taper * 1.15
+
+        # 2. Mid-right small inner flame ring (u≈0.62, 1:1 circular since 1.0 in v = S/8 px -> du*8.0)
+        du_m = (u - 0.62) * 8.0
+        r_m = np.sqrt(du_m * du_m + v * v)
+        mid_ring = np.exp(-((r_m - 0.22) / 0.09) ** 2) * 0.55
+
+        # 3. Far-right circular nozzle afterburner cross-section (u≈0.86, exact 1:1 aspect circle inside u∈[0.74..0.98])
+        du_c = (u - 0.86) * 8.0
+        r_c = np.sqrt(du_c * du_c + v * v)
+        ang = np.arctan2(v, du_c)
+        petals = 0.88 + 0.12 * np.cos(18.0 * ang + row * 0.7) * np.cos(7.0 * ang - row * 0.5)
+        outer_ring = np.exp(-((r_c - 0.64 * petals) / 0.13) ** 2)
+        inner_core = np.exp(-(r_c / 0.42) ** 2) * (0.76 + 0.06 * row)
+        nozzle_i = np.clip(outer_ring * 0.95 + inner_core * 0.85, 0.0, 1.0)
+
+        intensity = np.clip(plume_i + mid_ring + nozzle_i, 0.0, 1.0)
+        core_mix = np.clip(np.power(intensity, 2.2) + inner_core * 0.55, 0.0, 1.0)
+        row_rgb = acc[None, None, :] * (1.0 - core_mix[:, :, None]) + core[None, None, :] * core_mix[:, :, None]
+        canvas_rgb[y0:y1, :, :] = row_rgb * np.clip(intensity * 1.25, 0.0, 1.0)[:, :, None]
+        canvas_a[y0:y1, :] = np.clip(intensity * 0.96, 0.0, 1.0)
+
+    out_p = os.path.join(skin_dir, "jet_flame_diamonds.dds")
+    write_dx9_dds(canvas_rgb, out_p, vehicle_type="air", alpha_mask=canvas_a, generate_mipmaps=generate_mipmaps)
+    return [("jet_flame_diamonds*", "jet_flame_diamonds.dds")]
+
+
+# ======================== 同族衍生载具多 .blk 家族与 UV 兼容性映射表（P2-6 实测校验） ========================
+# 每项: (unit_id, primary_prefix, uv_group, known_extra_slots)
+# 同 uv_group 之间共享核心机身/车体/炮塔 UV，可直接生成 .blk 并自动补齐 known_extra_slots 或本地 template 检出的额外挂件槽；
+# 跨 uv_group（如单座 F-15J vs 保形油箱双座 F-15E、经典 M1A2 vs 重构车体 M1A2 SEP3）会被自动标为 uv_incompatible 避免贴图错位！
+VEHICLE_FAMILY_VARIANTS = {
+    "f_15": [
+        ("f_15a", "f_15a", "f15_single", []),
+        ("f_15a_iaf", "f_15a_baz", "f15_single", []),
+        ("f_15c_msip2", "f_15c_msip2", "f15_single", []),
+        ("f_15c_baz_msip", "f_15c_baz_msip", "f15_single", []),
+        ("f_15c_golden_eagle", "f_15c_golden_eagle", "f15_single", []),
+        ("f_15j", "f_15j", "f15_single", []),
+        ("f_15j_kai", "f_15j_kai", "f15_single", []),
+        ("f_15e", "f_15e", "f15_strike_cft", []),
+        ("f_15i_raam", "f_15i_raam", "f15_strike_cft", []),
+        ("f_15ex", "f_15ex", "f15_strike_cft", []),
+        ("f_15ia", "f_15ia", "f15_strike_cft", []),
+    ],
+    "f_4": [
+        ("f-4c", "f_4c", "f4_short_nose", []),
+        ("f-4j", "f_4j", "f4_short_nose", []),
+        ("f-4s", "f_4s", "f4_short_nose", []),
+        ("f-4e", "f_4e", "f4_long_nose", []),
+        ("f-4e_iaf", "f_4e_iaf", "f4_long_nose", []),
+        ("f-4e_kurnass_2000", "kurnass_2000", "f4_long_nose", []),
+        ("f-4ej", "f_4ej", "f4_long_nose", []),
+        ("f-4ej_adtw", "f_4ej_adtw", "f4_long_nose", []),
+        ("f-4ej_kai", "f_4ej_kai", "f4_long_nose", []),
+        ("f-4f", "f_4f", "f4_long_nose", []),
+        ("f-4f_late", "f_4f_late", "f4_long_nose", []),
+        ("f-4f_kws_lv", "f_4f_kws_lv", "f4_long_nose", []),
+    ],
+    "f_14": [
+        ("f_14a_early", "f_14a_early", "f14_main", []),
+        ("f_14a_iriaf", "f_14a_iriaf", "f14_main", []),
+        ("f_14b", "f_14b", "f14_main", []),
+        ("f_14d", "f_14d", "f14_main", []),
+    ],
+    "fa_18": [
+        ("fa_18a", "fa_18a", "fa18_single", ["fa_18a_central_pylon"]),
+        ("fa_18c_early", "fa_18c_early", "fa18_single", ["fa_18c_central_pylon"]),
+        ("fa_18c_late", "fa_18c_late", "fa18_single", ["fa_18c_central_pylon"]),
+        ("cf_188a_canada", "cf_188a_canada", "fa18_single", ["fa_18a_central_pylon"]),
+        ("fa_18c_finland", "fa_18c_finland", "fa18_single", ["fa_18c_central_pylon"]),
+        ("fa_18c_switzerland", "fa_18c_switzerland", "fa18_single", ["fa_18_late_wing_pylons", "fa_18c_central_pylon"]),
+        ("fa_18c_late_switzerland", "fa_18c_late_switzerland", "fa18_single", ["fa_18_late_wing_pylons", "fa_18c_central_pylon"]),
+        ("fa_18c_mlu_2_finland", "fa_18c_mlu_2_finland", "fa18_single", ["fa_18_late_wing_pylons", "fa_18c_central_pylon"]),
+        ("fa_18d_late_malaysia", "fa_18d_late_malaysia", "fa18_twin", ["fa_18c_central_pylon"]),
+    ],
+    "mig_21": [
+        ("mig-21_mf", "mig_21_mf", "mig21_mf_bis", []),
+        ("mig-21_bis", "mig_21_bis", "mig21_mf_bis", []),
+        ("mig-21_bis_sau", "mig_21_bis_sau", "mig21_mf_bis", []),
+        ("mig-21_bis_lazur", "mig_21_bis_lazur", "mig21_mf_bis", []),
+        ("mig-21_smt", "mig_21_smt", "mig21_smt_hump", []),
+        ("mig-21_s", "mig_21_s", "mig21_early", []),
+        ("mig-21_sps_k", "mig_21_sps_k", "mig21_early", []),
+        ("j_7d", "j_7d", "mig21_mf_bis", []),
+    ],
+    "f_86": [
+        ("f-86a-5", "f_86", "f86_main", []),
+        ("f-86f-25", "f_86", "f86_main", []),
+        ("f-86f-30_japan", "f_86", "f86_main", []),
+        ("f-86f-2", "f_86", "f86_main", []),
+        ("f-86_canadair_german", "f_86_canadair_ger", "f86_main", []),
+    ],
+    "leopard_2a4": [
+        ("germ_leopard_2a4", "leopard_2a4", "leo2a4", []),
+        ("germ_leopard_2a4_pzbtl_123", "leopard_2a4", "leo2a4", []),
+        ("sw_strv_121", "leopard_2a4", "leo2a4", []),
+        ("sw_leopard_2a4_fin", "leopard_2a4", "leo2a4", []),
+        ("it_leopard_2a4", "leopard_2a4", "leo2a4", []),
+    ],
+    "abrams": [
+        ("us_m1a1_abrams", "m1a1_abrams", "abrams_m1a1", []),
+        ("us_m1a1_aim_abrams", "m1a1_abrams", "abrams_m1a1", []),
+        ("us_m1a1_hc_abrams", "m1a1_abrams", "abrams_m1a1", []),
+        ("us_m1a1_hc_usmc", "m1a1_abrams", "abrams_m1a1", []),
+        ("us_m1a2_abrams", "m1a2_abrams", "abrams_m1a2_classic", []),
+        ("us_m1a2_sep_abrams", "m1a2_abrams", "abrams_m1a2_classic", ["m1a2_sep", "m1a2_sep_add"]),
+        ("us_m1a2_sep2_abrams", "m1a2_abrams", "abrams_m1a2_classic", ["m1a2_sep", "m1a2_sep2", "m1a2_sep_add"]),
+        ("us_m1a2_sep2_abrams_trophy", "m1a2_sep3", "abrams_sep3_hull", ["m1a2_sep2_trophy"]),
+        ("us_m1a2_sep3_abrams", "m1a2_sep3", "abrams_sep3_hull", []),
+        ("uk_m1a2_sep3_abrams", "m1a2_sep3", "abrams_sep3_hull", []),
+    ],
+    "panther": [
+        ("germ_pzkpfw_V_ausf_a_panther", "pzkpfw_v_ausf_a_panther", "panther_a", []),
+        ("germ_pzkpfw_V_ausf_d_panther", "pzkpfw_v_ausf_d_panther", "panther_d", []),
+        ("germ_pzkpfw_V_ausf_g_panther", "pzkpfw_v_ausf_g_panther", "panther_g", []),
+    ],
+    "t_72m1": [
+        ("it_t_72m1", "t_72m1", "t72m1", []),
+        ("germ_t_72m1", "t_72m1", "t72m1", []),
+        ("sw_t_72m1", "t_72m1", "t72m1", []),
+    ],
+    "t_80ud": [
+        ("ussr_t_80ud", "t_80ud", "t80ud", []),
+        ("cn_t_80ud_478be", "t_80ud", "t80ud", ["t_80ud_478be"]),
+    ],
+}
+
+
+def _collect_local_template_blks(unit_id, userskins_dir=None, template_dir=None):
+    """Scan local UserSkins/template_<unit_id> (and sibling template_<variant> dirs) for real .blk slot definitions."""
+    found = {}
+    cand_dirs = []
+    if template_dir and os.path.isdir(template_dir):
+        cand_dirs.append(template_dir)
+    if userskins_dir and os.path.isdir(userskins_dir):
+        t_main = os.path.join(userskins_dir, f"template_{unit_id}")
+        if os.path.isdir(t_main) and t_main not in cand_dirs:
+            cand_dirs.append(t_main)
+    for d in cand_dirs:
+        for fn in sorted(os.listdir(d)):
+            if fn.lower().endswith(".blk"):
+                uid = os.path.splitext(fn)[0]
+                found[uid.lower()] = (uid, parse_template_blk(os.path.join(d, fn)))
+    return found
+
+
+def classify_family_variant_compatibility(
+    unit_id, base_slots=None, vehicle_type="ground",
+    userskins_dir=None, template_dir=None, extra_units=None
+):
+    """
+    P2-6 多衍生型号家族槽位与 UV 兼容性分类器：
+      结合内置家族 UV 拓扑分组 + 本地 UserSkins/template_* 真实 .blk 槽位比对，
+      将每个同家族衍生型号判定为 3 档：
+        - direct_compatible : 核心 UV 与贴图槽完全一致，可直接复用同一套 .dds 生成兼容 .blk
+        - addon_slot_gap    : 核心车身/炮塔/机身 UV 一致，但衍生型号多出独立挂件/外挂槽（如 t_80ud_478be / m1a2_sep），
+                              输出 exact missing_slots 供自动补齐同色主题贴图
+        - uv_incompatible   : 核心车身/炮塔/机身 UV 拓扑不同（如 M1A2 SEP3 重构车体 vs 经典 M1A2、F-15E 保形油箱 vs F-15J），
+                              默认跳过避免产出错位糊图 .blk
+    """
+    ul = unit_id.lower()
+    fam_name = None
+    fam_members = []
+    self_entry = None
+
+    for fk, members in VEHICLE_FAMILY_VARIANTS.items():
+        for m in members:
+            if m[0].lower() == ul:
+                fam_name = fk
+                fam_members = list(members)
+                self_entry = m
+                break
+        if fam_name:
+            break
+
+    local_blks = _collect_local_template_blks(unit_id, userskins_dir=userskins_dir, template_dir=template_dir)
+    base_blk_info = local_blks.get(ul, (None, None))[1]
+
+    # Resolve base armor/airframe slot set (normalized lowercase prefixes)
+    base_core = set()
+    if base_slots:
+        for s in base_slots:
+            base_core.add(re.sub(r'(_c|_a|__?n)\*?$', '', str(s).lower()))
+    if base_blk_info:
+        for p in (base_blk_info.get("ground_armor_prefixes") or []):
+            base_core.add(p.lower())
+        if base_blk_info.get("airframe_from_prefix"):
+            base_core.add(base_blk_info["airframe_from_prefix"].lower())
+
+    # Merge any extra sibling .blks found in template_<unit_id> or explicit extra_units
+    seen_u = {ul}
+    candidates = []
+    self_uv_grp = self_entry[2] if self_entry else None
+    self_pref = self_entry[1] if self_entry else None
+
+    for m in fam_members:
+        if m[0].lower() not in seen_u:
+            candidates.append(m)
+            seen_u.add(m[0].lower())
+    for k_low, (uid, binfo) in local_blks.items():
+        if k_low not in seen_u:
+            pref = binfo.get("airframe_from_prefix") or (binfo["ground_armor_prefixes"][0] if binfo.get("ground_armor_prefixes") else uid)
+            candidates.append((uid, pref, self_uv_grp, []))
+            seen_u.add(k_low)
+    for eu in (extra_units or []):
+        if eu.lower() not in seen_u:
+            candidates.append((eu, eu.replace("-", "_"), self_uv_grp, []))
+            seen_u.add(eu.lower())
+
+    # Also check sibling template_<cand_unit> dirs in userskins_dir
+    if userskins_dir and os.path.isdir(userskins_dir):
+        for cand_u, _, _, _ in candidates:
+            if cand_u.lower() not in local_blks:
+                sib_blk = os.path.join(userskins_dir, f"template_{cand_u}", f"{cand_u}.blk")
+                if os.path.isfile(sib_blk):
+                    local_blks[cand_u.lower()] = (cand_u, parse_template_blk(sib_blk))
+
+    classified = []
+    for var_unit, var_pref, var_uv_grp, known_extra in candidates:
+        vl = var_unit.lower()
+        sib_info = local_blks.get(vl, (None, None))[1]
+        reasons = []
+        missing_slots = list(known_extra or [])
+
+        # 1. Static UV group check
+        if self_uv_grp and var_uv_grp and self_uv_grp != var_uv_grp:
+            classified.append({
+                "unit_id": var_unit,
+                "primary_prefix": var_pref,
+                "status": "uv_incompatible",
+                "uv_group": var_uv_grp,
+                "missing_slots": [],
+                "reason": f"UV topology mismatch ({self_uv_grp} vs {var_uv_grp})",
+            })
+            continue
+
+        # 2. Live local template .blk comparison when available
+        uv_bad = False
+        if sib_info and base_core:
+            if vehicle_type == "ground":
+                sib_arm = [p.lower() for p in (sib_info.get("ground_armor_prefixes") or [])]
+                # Check if core body or turret prefix switched to an unrelated hull/turret family (e.g. m1a2_sep3_body)
+                for sp in sib_arm:
+                    if sp in base_core:
+                        continue
+                    if any(sp.endswith(k) for k in ("_body", "_hull", "_turret")) and not any(
+                        bp.endswith(sp.split("_")[-1]) and bp == sp for bp in base_core
+                    ):
+                        # Different hull or turret mesh UV!
+                        uv_bad = True
+                        reasons.append(f"different core mesh slot '{sp}' not in base {sorted(base_core)}")
+                    else:
+                        if sp not in [m.lower() for m in missing_slots]:
+                            missing_slots.append(sp)
+            else:
+                # Air: check pylon/store gaps while airframe prefix simply renames
+                base_stores = set(p.lower() for p in (base_blk_info.get("store_prefixes") or [])) if base_blk_info else set()
+                for st in (sib_info.get("store_prefixes") or []):
+                    stl = st.lower()
+                    if any(k in stl for k in ("pylon", "fuel_tank", "drop_tank")) and base_stores and stl not in base_stores:
+                        if stl not in [m.lower() for m in missing_slots]:
+                            missing_slots.append(st)
+
+        if uv_bad:
+            classified.append({
+                "unit_id": var_unit,
+                "primary_prefix": var_pref,
+                "status": "uv_incompatible",
+                "uv_group": var_uv_grp,
+                "missing_slots": [],
+                "reason": "; ".join(reasons),
+            })
+        elif missing_slots:
+            classified.append({
+                "unit_id": var_unit,
+                "primary_prefix": var_pref,
+                "status": "addon_slot_gap",
+                "uv_group": var_uv_grp,
+                "missing_slots": missing_slots,
+                "reason": f"core UV compatible; extra variant slots to fill: {', '.join(missing_slots)}",
+            })
+        else:
+            classified.append({
+                "unit_id": var_unit,
+                "primary_prefix": var_pref,
+                "status": "direct_compatible",
+                "uv_group": var_uv_grp,
+                "missing_slots": [],
+                "reason": "core UV & slots compatible",
+            })
+
+    return {
+        "unit_id": unit_id,
+        "family": fam_name,
+        "uv_group": self_uv_grp,
+        "base_primary_prefix": self_pref,
+        "direct_compatible": [c for c in classified if c["status"] == "direct_compatible"],
+        "addon_slot_gap": [c for c in classified if c["status"] == "addon_slot_gap"],
+        "uv_incompatible": [c for c in classified if c["status"] == "uv_incompatible"],
+        "all_variants": classified,
+    }
+
+
+def generate_variant_gap_textures(
+    skin_dir, missing_slots, base_rgb, accent_rgb=None,
+    pbr_preset="gloss_porcelain", vehicle_type="ground", generate_mipmaps=True
+):
+    """
+    为 `addon_slot_gap` 衍生型号独有的附加装甲/外挂槽（如 t_80ud_478be、m1a2_sep、fa_18_late_wing_pylons）
+    生成协调的主题底色 .dds 与共用干净 _n.dds，防止衍生型号切入涂装时露出原版军绿/灰白补丁。
+    """
+    if not missing_slots:
+        return []
+    os.makedirs(skin_dir, exist_ok=True)
+    p = get_pbr_preset(pbr_preset) if isinstance(pbr_preset, str) else pbr_preset
+
+    n_name = "variant_addon_clean_n.dds"
+    n_path = os.path.join(skin_dir, n_name)
+    if not os.path.isfile(n_path):
+        bgra_n = np.empty((256, 256, 4), dtype=np.uint8)
+        bgra_n[:, :, 0] = int(np.clip(p["base"][1], 0, 240))
+        bgra_n[:, :, 1] = 128
+        bgra_n[:, :, 2] = int(np.clip(p["base"][0], 20, 240))
+        bgra_n[:, :, 3] = 128
+        write_dx9_dds(bgra_n, n_path, is_bgra=True, generate_mipmaps=generate_mipmaps)
+
+    br = np.array([c / 255.0 for c in base_rgb], dtype=np.float32)
+    ar = np.array([c / 255.0 for c in (accent_rgb or base_rgb)], dtype=np.float32)
+    pairs = []
+    for raw_slot in missing_slots:
+        pref = re.sub(r'(_c|_a|__?n)\*?$', '', str(raw_slot).strip(), flags=re.IGNORECASE)
+        out_c = f"{pref}_c.dds"
+        out_c_p = os.path.join(skin_dir, out_c)
+        if not os.path.isfile(out_c_p):
+            arr = np.broadcast_to(br[None, None, :], (512, 512, 3)).copy()
+            # Subtle accent accentuation stripe on drop tanks / fuel pods
+            if any(k in pref.lower() for k in ("fuel_tank", "drop_tank")):
+                arr[224:288, :, :] = ar
+            write_dx9_dds(arr, out_c_p, vehicle_type=vehicle_type, generate_mipmaps=generate_mipmaps)
+        pairs.append((f"{pref}_c*", out_c))
+        pairs.append((f"{pref}_n*", n_name))
+    return pairs
+
+
+def build_family_variant_blks(
+    unit_id, base_pairs, primary_prefix, extra_units=None,
+    vehicle_type="ground", userskins_dir=None, template_dir=None,
+    skin_dir=None, base_rgb=None, accent_rgb=None, pbr_preset="gloss_porcelain",
+    generate_mipmaps=True, return_report=False
+):
+    """
+    P2-6 升级版同族衍生型号 .blk 生成器：
+      - 自动按 classify_family_variant_compatibility() 跳过 `uv_incompatible` 型号（杜绝跨拓扑糊图）
+      - 对 `direct_compatible` 直接改写主贴图前缀生成兼容 .blk
+      - 对 `addon_slot_gap` 在提供 skin_dir & base_rgb 时自动生成协调主题补齐贴图并写入对应 .blk
+    """
+    base_slots = [frm for frm, _ in (base_pairs or [])]
+    compat = classify_family_variant_compatibility(
+        unit_id, base_slots=base_slots, vehicle_type=vehicle_type,
+        userskins_dir=userskins_dir, template_dir=template_dir, extra_units=extra_units,
+    )
+
+    out = {}
+    eff_primary = compat.get("base_primary_prefix") or primary_prefix
+    if not eff_primary:
+        return (out, compat) if return_report else out
+
+    # Ensure eff_primary actually matches at least one base_pair; otherwise fall back to passed primary_prefix
+    if primary_prefix and not any(
+        frm.lower().startswith(eff_primary.lower() + "_") or frm.lower().startswith(eff_primary.lower() + "*")
+        for frm, _ in (base_pairs or [])
+    ):
+        eff_primary = primary_prefix
+
+    pp_low = eff_primary.lower()
+    eligible = compat["direct_compatible"] + compat["addon_slot_gap"]
+
+    for item in eligible:
+        var_unit = item["unit_id"]
+        var_pref = item["primary_prefix"]
+        var_pairs = []
+        existing_from = set()
+        for frm, to in base_pairs:
+            fl = frm.lower()
+            if fl.startswith(pp_low + "_") or fl.startswith(pp_low + "*"):
+                new_frm = var_pref + frm[len(eff_primary):]
+                var_pairs.append((new_frm, to))
+                existing_from.add(new_frm.lower())
+            else:
+                var_pairs.append((frm, to))
+                existing_from.add(fl)
+
+        # Auto-fill variant-only extra addon/store slots when skin_dir & base_rgb are available
+        if item["missing_slots"] and skin_dir and base_rgb is not None:
+            gap_pairs = generate_variant_gap_textures(
+                skin_dir, item["missing_slots"],
+                base_rgb=base_rgb, accent_rgb=accent_rgb,
+                pbr_preset=pbr_preset, vehicle_type=vehicle_type,
+                generate_mipmaps=generate_mipmaps,
+            )
+            for gf, gt in gap_pairs:
+                if gf.lower() not in existing_from:
+                    var_pairs.append((gf, gt))
+                    existing_from.add(gf.lower())
+
+        out[var_unit] = var_pairs
+
+    return (out, compat) if return_report else out
 
 
 def generate_aircraft_store_textures(
@@ -1286,12 +1904,593 @@ def merge_skin_blk_entries(blk_path, replace_pairs, block_type="replace_tex"):
     print(f"MERGED BLK: {blk_path} (added={added}, updated={updated})")
 
 
+# ======================== P1-4: 橙色共享像素冲突诊断图 ========================
+def build_uv_conflict_diagnostic_map(
+    base_rgb, uv_conflict_mask=None, lfull_mask=None, rfull_mask=None,
+    preserve_mask=None, out_path=None, max_dim=1024
+):
+    """
+    生成直观的 UV 共享像素冲突与原生保护诊断图：
+      - 暗化底图（55%）作为 UV 方位参考
+      - 橙色 (255, 136, 0) : 多零件复用 UV 冲突区（uv_conflict，如复用负重轮/ERA/散热栅格）
+      - 青色 (0, 210, 255) : 左右镜像共享 UV 区（lfull & rfull）
+      - 洋红 (255, 48, 196): 同时命中多零件复用与左右镜像的高危重叠区
+      - 翠绿 (40, 224, 128): 声明式 preserve_native_regions 原生纹理保护区
+    返回统计字典（含各区占比与输出路径）。
+    """
+    h0, w0 = base_rgb.shape[:2]
+    scale = min(1.0, float(max_dim) / max(1, max(w0, h0)))
+    tw, th = max(64, int(round(w0 * scale))), max(64, int(round(h0 * scale)))
+
+    vis = cv2.resize(np.clip(base_rgb, 0.0, 1.0), (tw, th), interpolation=cv2.INTER_AREA) * 0.55
+
+    def _rs(m):
+        if m is None:
+            return np.zeros((th, tw), dtype=np.bool_)
+        arr = cv2.resize(m.astype(np.float32), (tw, th), interpolation=cv2.INTER_AREA)
+        return arr > 0.18
+
+    c_conf = _rs(uv_conflict_mask)
+    c_lr = (_rs(lfull_mask) & _rs(rfull_mask)) if (lfull_mask is not None and rfull_mask is not None) else np.zeros((th, tw), dtype=np.bool_)
+    c_both = c_conf & c_lr
+    c_conf_only = c_conf & (~c_lr)
+    c_lr_only = c_lr & (~c_conf)
+    c_pres = _rs(preserve_mask)
+
+    def _tint(mask_b, rgb_u8, alpha=0.78):
+        if not mask_b.any():
+            return
+        col = np.array(rgb_u8, dtype=np.float32) / 255.0
+        vis[mask_b] = vis[mask_b] * (1.0 - alpha) + col * alpha
+
+    _tint(c_conf_only, (255, 136, 0), 0.80)
+    _tint(c_lr_only, (0, 210, 255), 0.72)
+    _tint(c_both, (255, 48, 196), 0.85)
+    _tint(c_pres, (40, 224, 128), 0.65)
+
+    total_px = float(tw * th)
+    stats = {
+        "uv_conflict_pct": round(100.0 * int(c_conf.sum()) / total_px, 2),
+        "lr_mirror_shared_pct": round(100.0 * int(c_lr.sum()) / total_px, 2),
+        "both_overlap_pct": round(100.0 * int(c_both.sum()) / total_px, 2),
+        "native_preserved_pct": round(100.0 * int(c_pres.sum()) / total_px, 2),
+        "out_path": str(out_path) if out_path else None,
+    }
+
+    if out_path:
+        banner_h = 34
+        canvas = Image.new("RGB", (tw, th + banner_h), (18, 22, 30))
+        img_vis = Image.fromarray(np.clip(vis * 255.0, 0, 255).astype(np.uint8), "RGB")
+        canvas.paste(img_vis, (0, banner_h))
+        draw = ImageDraw.Draw(canvas)
+        legend = [
+            ((255, 136, 0), f"UV Conflict {stats['uv_conflict_pct']}%"),
+            ((0, 210, 255), f"L/R Shared {stats['lr_mirror_shared_pct']}%"),
+            ((255, 48, 196), f"Both {stats['both_overlap_pct']}%"),
+            ((40, 224, 128), f"Native Preserved {stats['native_preserved_pct']}%"),
+        ]
+        x_cur = 12
+        for col_u8, txt in legend:
+            draw.rectangle([x_cur, 9, x_cur + 14, 23], fill=col_u8, outline=(240, 240, 240))
+            draw.text((x_cur + 20, 10), txt, fill=(235, 240, 248))
+            x_cur += max(155, len(txt) * 7 + 34)
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        canvas.save(str(out_path))
+    return stats
+
+
+# ======================== P1-3: 交付静态校验、回执与 WT Live 打包 ========================
+def inspect_dds_header(dds_path):
+    """
+    解析并校验经典 DX9 DDS 二进制文件头（拒绝 DX10 扩展头，验证 2 的幂尺寸、A8R8G8B8 字节数与 Mipmap 链完整性）。
+    """
+    issues = []
+    if not os.path.isfile(dds_path):
+        return {"ok": False, "path": str(dds_path), "issues": ["FILE_MISSING"]}
+    fsize = os.path.getsize(dds_path)
+    if fsize < 128:
+        return {"ok": False, "path": str(dds_path), "size_bytes": fsize, "issues": ["FILE_TOO_SMALL_LT_128B"]}
+
+    with open(dds_path, "rb") as f:
+        hdr = f.read(128)
+    if hdr[:4] != b"DDS ":
+        return {"ok": False, "path": str(dds_path), "size_bytes": fsize, "issues": ["INVALID_DDS_MAGIC"]}
+
+    dwSize, dwFlags, height, width, pitch, depth, mip_count = struct.unpack_from("<7I", hdr, 4)
+    pfSize, pfFlags, fourcc_bytes, rgb_bpp, r_mask, g_mask, b_mask, a_mask = struct.unpack_from("<2I4s5I", hdr, 76)
+    dwCaps1 = struct.unpack_from("<I", hdr, 108)[0]
+    fourcc = fourcc_bytes.decode("ascii", errors="ignore").strip("\x00")
+
+    if dwSize != 124:
+        issues.append(f"BAD_HEADER_SIZE:{dwSize}")
+    if pfSize != 32:
+        issues.append(f"BAD_PF_SIZE:{pfSize}")
+    if (pfFlags & 0x4) and fourcc == "DX10":
+        issues.append("FORBIDDEN_DX10_EXTENDED_HEADER")
+    if width < 4 or height < 4 or (width & (width - 1)) != 0 or (height & (height - 1)) != 0:
+        issues.append(f"NON_POWER_OF_TWO_DIM:{width}x{height}")
+
+    mips_eff = max(1, mip_count)
+    fmt = "UNKNOWN"
+    if (pfFlags & 0x41) == 0x41 and rgb_bpp == 32:
+        fmt = "DX9_A8R8G8B8"
+        exp_bytes = 128
+        cw, ch = width, height
+        for _ in range(mips_eff):
+            exp_bytes += cw * ch * 4
+            cw, ch = max(1, cw // 2), max(1, ch // 2)
+        if fsize != exp_bytes:
+            issues.append(f"BYTE_LENGTH_MISMATCH:actual={fsize},expected={exp_bytes}")
+        if mips_eff > 1 and (dwCaps1 & 0x401008) != 0x401008:
+            issues.append(f"BAD_MIP_CAPS1:0x{dwCaps1:x}")
+    elif pfFlags & 0x4:
+        fmt = f"DX9_{fourcc}"
+        if fourcc not in ("DXT1", "DXT3", "DXT5"):
+            issues.append(f"UNSUPPORTED_FOURCC:{fourcc}")
+    else:
+        issues.append(f"UNSUPPORTED_PIXEL_FORMAT:flags=0x{pfFlags:x},bpp={rgb_bpp}")
+
+    return {
+        "ok": len(issues) == 0,
+        "file": os.path.basename(dds_path),
+        "format": fmt,
+        "width": width,
+        "height": height,
+        "mip_count": mips_eff,
+        "caps1_hex": f"0x{dwCaps1:x}",
+        "size_bytes": fsize,
+        "issues": issues,
+    }
+
+
+def verify_skin_delivery(skin_dir, strict_case=True):
+    """
+    部署前/交付前静态全检（无须启动游戏或 Blender）：
+      1. 校验 UserSkins 目录洁净度（零 .png/.jpg/.webp/.blend/.json 残留）
+      2. 校验每个 .blk 头部 `name:t="user"`、零冲突重复 `from:t`、每个 `to:t` 存在且大小写完全一致
+      3. 逐一校验所有引用 .dds 的 128 字节经典 DX9 头（拒绝 DX10）、2 的幂尺寸与 Mipmap 字节完整性
+      4. 为所有有效文件计算 SHA-256 指纹清单，支持幂等校验与回执归档
+    """
+    errors = []
+    warnings = []
+    if not skin_dir or not os.path.isdir(skin_dir):
+        return {
+            "verdict": "fail", "skin_dir": str(skin_dir),
+            "errors": ["SKIN_DIR_NOT_FOUND"], "warnings": [],
+            "blks": [], "dds_files": [], "sha256_manifest": {},
+        }
+
+    entries_exact = sorted(os.listdir(skin_dir))
+    files_exact = {name for name in entries_exact if os.path.isfile(os.path.join(skin_dir, name))}
+    files_lower = {name.lower(): name for name in files_exact}
+
+    disallowed_ext = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".blend", ".blend1", ".json", ".log", ".tmp"}
+    for fn in sorted(files_exact):
+        ext = os.path.splitext(fn)[1].lower()
+        if ext in disallowed_ext:
+            errors.append(f"STRAY_NON_GAME_FILE:{fn}")
+    for name in entries_exact:
+        if os.path.isdir(os.path.join(skin_dir, name)):
+            warnings.append(f"UNEXPECTED_SUBDIR:{name}")
+
+    blk_files = sorted(fn for fn in files_exact if fn.lower().endswith(".blk"))
+    if not blk_files:
+        errors.append("NO_BLK_FILE_FOUND")
+
+    referenced_targets = set()
+    blk_summaries = []
+    for bfn in blk_files:
+        bp = os.path.join(skin_dir, bfn)
+        txt = open(bp, "r", encoding="utf-8-sig", errors="ignore").read()
+        if not re.search(r'name:t\s*=\s*"user"', txt):
+            errors.append(f"BLK_MISSING_USER_HEADER:{bfn}")
+        blocks = re.findall(r'(replace_tex|set_tex)\s*\{([^}]*)\}', txt, flags=re.IGNORECASE | re.DOTALL)
+        seen_from = {}
+        entry_count = 0
+        for btype, body in blocks:
+            m_from = re.search(r'from:t\s*=\s*"([^"]+)"', body)
+            m_to = re.search(r'to:t\s*=\s*"([^"]+)"', body)
+            if not (m_from and m_to):
+                errors.append(f"BLK_MALFORMED_BLOCK:{bfn}")
+                continue
+            entry_count += 1
+            frm = m_from.group(1)
+            to_fn = m_to.group(1)
+            k = (btype.lower(), frm.lower())
+            if k in seen_from:
+                if seen_from[k] != to_fn:
+                    errors.append(f"BLK_CONFLICTING_DUPLICATE_FROM:{bfn}:{frm}")
+                else:
+                    warnings.append(f"BLK_DUPLICATE_ENTRY:{bfn}:{frm}")
+            else:
+                seen_from[k] = to_fn
+
+            if to_fn in files_exact:
+                referenced_targets.add(to_fn)
+            elif to_fn.lower() in files_lower:
+                actual_fn = files_lower[to_fn.lower()]
+                if strict_case:
+                    errors.append(f"CASE_MISMATCH_TARGET:{bfn}:{to_fn}!={actual_fn}")
+                else:
+                    warnings.append(f"CASE_MISMATCH_TARGET:{bfn}:{to_fn}!={actual_fn}")
+                referenced_targets.add(actual_fn)
+            else:
+                errors.append(f"MISSING_TARGET_TEXTURE:{bfn}:{to_fn}")
+
+        if entry_count == 0:
+            errors.append(f"BLK_ZERO_ENTRIES:{bfn}")
+        blk_summaries.append({"file": bfn, "entries": entry_count})
+
+    dds_present = sorted(fn for fn in files_exact if fn.lower().endswith(".dds"))
+    dds_reports = []
+    for dfn in dds_present:
+        info = inspect_dds_header(os.path.join(skin_dir, dfn))
+        dds_reports.append(info)
+        if not info["ok"]:
+            for iss in info["issues"]:
+                errors.append(f"DDS_INVALID:{dfn}:{iss}")
+        if dfn not in referenced_targets:
+            warnings.append(f"UNREFERENCED_ORPHAN_DDS:{dfn}")
+
+    manifest = {}
+    for fn in sorted(files_exact):
+        if fn.lower().endswith((".blk", ".dds", ".tga")):
+            fp = os.path.join(skin_dir, fn)
+            manifest[fn] = {
+                "size_bytes": os.path.getsize(fp),
+                "sha256": sha256_file(fp),
+            }
+
+    return {
+        "verdict": "pass" if len(errors) == 0 else "fail",
+        "skin_dir": str(skin_dir),
+        "blk_count": len(blk_files),
+        "dds_count": len(dds_present),
+        "errors": errors,
+        "warnings": warnings,
+        "blks": blk_summaries,
+        "dds_files": dds_reports,
+        "sha256_manifest": manifest,
+    }
+
+
+def pack_wtlive_zip(
+    skin_dir, out_zip_path, skin_name=None, unit_id=None,
+    style=None, pbr_preset=None, extra_notes=None
+):
+    """
+    一键生成符合 WT Live 社区规范的纯净双层发布压缩包（<skin_name>/<dds+blk> + 顶层 README.txt）：
+      - 打包前强制执行 verify_skin_delivery() 静态校验，不通过直接中止
+      - 压缩包内 <skin_name>/ 仅含校验通过的 .dds 与 .blk，零预览图或元数据污染
+    """
+    ver = verify_skin_delivery(skin_dir, strict_case=True)
+    if ver["verdict"] != "pass":
+        raise ValueError(f"Refusing to pack WT Live zip: verify_skin_delivery failed with {ver['errors']}")
+
+    s_name = skin_name or os.path.basename(os.path.normpath(skin_dir))
+    os.makedirs(os.path.dirname(os.path.abspath(out_zip_path)), exist_ok=True)
+
+    blk_list = [b["file"] for b in ver["blks"]]
+    readme_lines = [
+        f"============================================================",
+        f"War Thunder Custom Skin :: {s_name}",
+        f"============================================================",
+        f"Unit ID    : {unit_id or 'auto'}",
+        f"Style / PBR: {style or 'custom'} / {pbr_preset or 'custom'}",
+        f"Variants   : {', '.join(blk_list)}",
+        f"DDS Files  : {ver['dds_count']} (Classic DX9 A8R8G8B8, Verified)",
+        f"Built At   : {time.strftime('%Y-%m-%d %H:%M:%S')}",
+        "",
+        "[Installation / 安装说明]",
+        f"1. Extract the folder '{s_name}/' directly into:",
+        "   <War Thunder>/UserSkins/",
+        "2. In War Thunder hangar -> Customization -> User Skin -> select this skin.",
+        "3. Press Alt+F9 in hangar to hot-reload if the game is already open.",
+        "",
+        "[SHA-256 Delivery Manifest]",
+    ]
+    if extra_notes:
+        readme_lines.extend(["", str(extra_notes), ""])
+    for fn, meta in ver["sha256_manifest"].items():
+        readme_lines.append(f"  {meta['sha256']}  {fn} ({meta['size_bytes']:,} bytes)")
+
+    packed = []
+    with zipfile.ZipFile(out_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        zf.writestr("README.txt", "\n".join(readme_lines).encode("utf-8"))
+        for fn in sorted(ver["sha256_manifest"].keys()):
+            fp = os.path.join(skin_dir, fn)
+            arc = f"{s_name}/{fn}"
+            zf.write(fp, arcname=arc)
+            packed.append(arc)
+
+    return {
+        "ok": True,
+        "zip_path": str(out_zip_path),
+        "zip_size_bytes": os.path.getsize(out_zip_path),
+        "zip_sha256": sha256_file(out_zip_path),
+        "files_packed": len(packed),
+        "skin_folder_in_zip": s_name,
+        "blk_variants": blk_list,
+    }
+
+
+# ======================== P1-5: 修订快照栈、一键回滚与 A/B 对比拼图 ========================
+def _load_rev_index(revisions_dir):
+    idx_p = os.path.join(revisions_dir, "index.json")
+    if os.path.isfile(idx_p):
+        try:
+            return json.loads(open(idx_p, "r", encoding="utf-8-sig").read())
+        except Exception:
+            pass
+    return {"schema_version": "1.0", "revisions": []}
+
+
+def _save_rev_index(revisions_dir, data):
+    os.makedirs(revisions_dir, exist_ok=True)
+    idx_p = os.path.join(revisions_dir, "index.json")
+    with open(idx_p, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def list_revisions(revisions_dir):
+    return _load_rev_index(revisions_dir).get("revisions") or []
+
+
+def save_revision_snapshot(
+    revisions_dir, spec_path, qc_report_path=None, preview_6view_path=None,
+    compose_report_path=None, label=None, dedup=True
+):
+    """
+    自动将当前 skin_spec.json、6 视图预览图与 qc_report.json 归档为 revisions/rev_NNN/ 快照。
+    若 dedup=True 且最新快照的 spec_sha256 与 preview_sha256 完全一致，则复用最新快照避免磁盘膨胀。
+    """
+    os.makedirs(revisions_dir, exist_ok=True)
+    idx = _load_rev_index(revisions_dir)
+    revs = idx.get("revisions") or []
+
+    spec_sha = sha256_file(spec_path)
+    prev_sha = sha256_file(preview_6view_path) if (preview_6view_path and os.path.isfile(preview_6view_path)) else None
+    spec_data = json.loads(open(spec_path, "r", encoding="utf-8-sig").read())
+
+    qc_verdict = "skipped"
+    qc_counts = None
+    if qc_report_path and os.path.isfile(qc_report_path):
+        try:
+            qr = json.loads(open(qc_report_path, "r", encoding="utf-8-sig").read())
+            qc_verdict = qr.get("verdict", "unknown")
+            qc_counts = {"pass": qr.get("passed", 0), "warn": qr.get("warned", 0), "fail": qr.get("failed", 0)}
+        except Exception:
+            pass
+
+    if dedup and revs:
+        last = revs[-1]
+        if last.get("spec_sha256") == spec_sha and (prev_sha is None or last.get("preview_sha256") == prev_sha):
+            # If preview was newly rendered for the same spec, attach it to the latest rev
+            rev_dir = os.path.join(revisions_dir, last["rev_id"])
+            if prev_sha and not last.get("preview_sha256") and os.path.isdir(rev_dir):
+                dst_p = os.path.join(rev_dir, "preview_6view.png")
+                shutil.copy2(preview_6view_path, dst_p)
+                last["preview_sha256"] = prev_sha
+                last["preview_path"] = dst_p
+                _save_rev_index(revisions_dir, idx)
+            return {"rev": last["rev"], "rev_id": last["rev_id"], "dedup_reused": True, "rev_dir": rev_dir}
+
+    next_num = (max(r["rev"] for r in revs) + 1) if revs else 1
+    rev_id = f"rev_{next_num:03d}"
+    rev_dir = os.path.join(revisions_dir, rev_id)
+    os.makedirs(rev_dir, exist_ok=True)
+
+    dst_spec = os.path.join(rev_dir, "skin_spec.json")
+    shutil.copy2(spec_path, dst_spec)
+    dst_qc = None
+    if qc_report_path and os.path.isfile(qc_report_path):
+        dst_qc = os.path.join(rev_dir, "qc_report.json")
+        shutil.copy2(qc_report_path, dst_qc)
+    dst_comp = None
+    if compose_report_path and os.path.isfile(compose_report_path):
+        dst_comp = os.path.join(rev_dir, "compose_report.json")
+        shutil.copy2(compose_report_path, dst_comp)
+    dst_prev = None
+    if preview_6view_path and os.path.isfile(preview_6view_path):
+        dst_prev = os.path.join(rev_dir, "preview_6view.png")
+        shutil.copy2(preview_6view_path, dst_prev)
+
+    meta = {
+        "rev": next_num,
+        "rev_id": rev_id,
+        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "label": label or "",
+        "skin_name": spec_data.get("skin_name"),
+        "style": spec_data.get("style"),
+        "pbr_preset": spec_data.get("pbr_preset"),
+        "pattern": (spec_data.get("base_coat") or {}).get("pattern", "auto"),
+        "decal_count": len(spec_data.get("decals") or []),
+        "spec_sha256": spec_sha,
+        "preview_sha256": prev_sha,
+        "qc_verdict": qc_verdict,
+        "qc_counts": qc_counts,
+        "spec_path": dst_spec,
+        "qc_path": dst_qc,
+        "preview_path": dst_prev,
+    }
+    with open(os.path.join(rev_dir, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+
+    revs.append(meta)
+    idx["revisions"] = revs
+    _save_rev_index(revisions_dir, idx)
+    return {"rev": next_num, "rev_id": rev_id, "dedup_reused": False, "rev_dir": rev_dir}
+
+
+def _resolve_rev_entry(revisions_dir, rev_ref):
+    revs = list_revisions(revisions_dir)
+    if not revs:
+        raise ValueError(f"No revisions found in {revisions_dir}")
+    s = str(rev_ref).strip().lower()
+    if s in ("latest", "last", "-1"):
+        return revs[-1]
+    if s in ("prev", "previous", "-2") and len(revs) >= 2:
+        return revs[-2]
+    m = re.match(r'^(?:rev_?)?(\d+)$', s)
+    if m:
+        num = int(m.group(1))
+        for r in revs:
+            if int(r["rev"]) == num:
+                return r
+    raise ValueError(f"Revision '{rev_ref}' not found. Available: {[r['rev_id'] for r in revs]}")
+
+
+def rollback_revision(revisions_dir, rev_ref, target_spec_path):
+    """
+    安全回滚 skin_spec.json 至指定修订版本（回滚前先为当前未保存的 spec 自动留档安全快照）。
+    """
+    target_rev = _resolve_rev_entry(revisions_dir, rev_ref)
+    src_spec = target_rev.get("spec_path") or os.path.join(revisions_dir, target_rev["rev_id"], "skin_spec.json")
+    if not os.path.isfile(src_spec):
+        raise FileNotFoundError(f"Snapshot spec missing: {src_spec}")
+
+    backup_info = None
+    if os.path.isfile(target_spec_path):
+        backup_info = save_revision_snapshot(
+            revisions_dir, target_spec_path,
+            label=f"auto_backup_before_rollback_to_{target_rev['rev_id']}",
+            dedup=True,
+        )
+
+    shutil.copy2(src_spec, target_spec_path)
+    return {
+        "ok": True,
+        "rolled_back_to": target_rev["rev_id"],
+        "target_spec": str(target_spec_path),
+        "backup_snapshot": backup_info,
+    }
+
+
+def diff_skin_specs(spec_a, spec_b):
+    """计算两份 skin_spec.json 之间的可读结构化差异（风格/材质/底漆/贴花增删改）。"""
+    changes = []
+    for k in ("style", "pbr_preset", "afterburner"):
+        if spec_a.get(k) != spec_b.get(k):
+            changes.append(f"{k}: {spec_a.get(k)} -> {spec_b.get(k)}")
+    for k in ("palette_override", "base_coat", "weathering", "preserve_native_regions"):
+        if (spec_a.get(k) or None) != (spec_b.get(k) or None):
+            changes.append(f"{k}: modified")
+
+    da = {str(d.get("id") or f"idx_{i}"): d for i, d in enumerate(spec_a.get("decals") or [])}
+    db = {str(d.get("id") or f"idx_{i}"): d for i, d in enumerate(spec_b.get("decals") or [])}
+    added = [k for k in db if k not in da]
+    removed = [k for k in da if k not in db]
+    modified = [k for k in da if k in db and da[k] != db[k]]
+    if added:
+        changes.append(f"decals_added: {', '.join(added)}")
+    if removed:
+        changes.append(f"decals_removed: {', '.join(removed)}")
+    if modified:
+        changes.append(f"decals_modified: {', '.join(modified)}")
+    return {
+        "summary_lines": changes or ["No spec parameter differences"],
+        "added_decals": added,
+        "removed_decals": removed,
+        "modified_decals": modified,
+    }
+
+
+def compare_revisions(revisions_dir, rev_a, rev_b, out_png_path=None):
+    """
+    生成 A/B 并排可视化对比图（左右展示 6 视图预览，顶部标明版本/流派/PBR/QC 结论，底部列出 spec 参数变更）。
+    """
+    ea = _resolve_rev_entry(revisions_dir, rev_a)
+    eb = _resolve_rev_entry(revisions_dir, rev_b)
+    sa = json.loads(open(ea["spec_path"], "r", encoding="utf-8-sig").read())
+    sb = json.loads(open(eb["spec_path"], "r", encoding="utf-8-sig").read())
+    diff = diff_skin_specs(sa, sb)
+
+    out_p = out_png_path or os.path.join(revisions_dir, f"compare_{ea['rev_id']}_vs_{eb['rev_id']}.png")
+    pa = ea.get("preview_path")
+    pb = eb.get("preview_path")
+
+    def _load_panel(p, title):
+        if p and os.path.isfile(p):
+            return Image.open(p).convert("RGB")
+        im = Image.new("RGB", (960, 640), (26, 30, 38))
+        d = ImageDraw.Draw(im)
+        d.text((36, 300), f"[{title}] No 6-view preview captured for this revision", fill=(185, 195, 210))
+        return im
+
+    ima = _load_panel(pa, ea["rev_id"])
+    imb = _load_panel(pb, eb["rev_id"])
+    target_w = min(1280, max(ima.width, imb.width))
+    target_h = int(round(target_w * (ima.height / max(1, ima.width))))
+    ima = ima.resize((target_w, target_h), Image.Resampling.LANCZOS)
+    imb = imb.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+    hdr_h = 54
+    gap = 12
+    diff_lines = diff["summary_lines"][:8]
+    ftr_h = max(46, 20 + len(diff_lines) * 18)
+    canvas = Image.new("RGB", (target_w * 2 + gap * 3, hdr_h + target_h + ftr_h + gap), (16, 20, 28))
+    draw = ImageDraw.Draw(canvas)
+
+    def _hdr_txt(e, tag):
+        lbl = f" ({e['label']})" if e.get("label") else ""
+        return f"{tag}: {e['rev_id']}{lbl} | {e.get('style')}/{e.get('pbr_preset')} | QC={e.get('qc_verdict')} | decals={e.get('decal_count')}"
+
+    draw.rectangle([gap, 8, gap + target_w, hdr_h - 6], fill=(30, 42, 62))
+    draw.rectangle([gap * 2 + target_w, 8, gap * 2 + target_w * 2, hdr_h - 6], fill=(32, 54, 48))
+    draw.text((gap + 14, 22), _hdr_txt(ea, "A [BEFORE]"), fill=(235, 244, 255))
+    draw.text((gap * 2 + target_w + 14, 22), _hdr_txt(eb, "B [AFTER]"), fill=(225, 255, 238))
+
+    canvas.paste(ima, (gap, hdr_h))
+    canvas.paste(imb, (gap * 2 + target_w, hdr_h))
+
+    y_f = hdr_h + target_h + 10
+    draw.text((gap + 8, y_f), "DIFF:", fill=(255, 198, 92))
+    for i, line in enumerate(diff_lines):
+        draw.text((gap + 56, y_f + i * 18), line[:160], fill=(216, 224, 236))
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_p)), exist_ok=True)
+    canvas.save(out_p)
+    return {
+        "ok": True,
+        "rev_a": ea["rev_id"],
+        "rev_b": eb["rev_id"],
+        "compare_png": str(out_p),
+        "diff": diff,
+    }
+
+
 def _cli():
-    ap = argparse.ArgumentParser(description="Inspect built-in War Thunder livery styles and PBR presets.")
+    ap = argparse.ArgumentParser(description="Inspect built-in War Thunder livery styles, PBR presets, and verify/pack skins.")
     ap.add_argument("--list-styles", action="store_true", help="List all 8 livery styles and 12 PBR presets")
     ap.add_argument("--parse-blk", default=None, help="Parse a War Thunder template .blk file and print detected texture slots")
+    ap.add_argument("--verify-skin", default=None, help="Static pre-deploy verification of a UserSkins/<skin> directory (.blk + DX9 DDS + hygiene)")
+    ap.add_argument("--pack-wtlive", default=None, help="Pack a verified UserSkins/<skin> directory into a clean WT Live release .zip")
+    ap.add_argument("--zip-out", default=None, help="Output .zip path for --pack-wtlive")
+    ap.add_argument("--check-family", default=None, help="Classify sibling family variants for a unit_id (direct_compatible / addon_slot_gap / uv_incompatible)")
+    ap.add_argument("--userskins-dir", default=None, help="Optional War Thunder UserSkins directory for live template_* scanning")
+    ap.add_argument("--vehicle-type", choices=["ground", "air"], default="ground")
     ap.add_argument("--json", action="store_true", help="Output as JSON")
     args = ap.parse_args()
+
+    if args.check_family:
+        res = classify_family_variant_compatibility(
+            args.check_family, vehicle_type=args.vehicle_type, userskins_dir=args.userskins_dir,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+
+    if args.verify_skin:
+        res = verify_skin_delivery(args.verify_skin, strict_case=True)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        if res["verdict"] != "pass":
+            raise SystemExit(1)
+        return
+
+    if args.pack_wtlive:
+        out_z = args.zip_out or (os.path.normpath(args.pack_wtlive) + "_wtlive.zip")
+        res = pack_wtlive_zip(args.pack_wtlive, out_z)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
 
     if args.parse_blk:
         info = parse_template_blk(args.parse_blk)

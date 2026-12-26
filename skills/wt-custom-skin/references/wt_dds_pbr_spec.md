@@ -3,7 +3,8 @@
 ## 1. Mandatory DX9 Binary Format (In-Game Verified)
 
 1. **No `DX10` Extended Header**: War Thunder ground `UserSkins` silently rejects `BC7_UNORM` (`fourcc=DX10`). Always output **128-byte classic DX9 uncompressed `A8R8G8B8` DDS**:
-   - `dwSize=124`, `dwFlags=0x2100F`, `pf_flags=0x41` (`DDPF_RGB | DDPF_ALPHAPIXELS`), `fourcc=0`, `dwRGBBitCount=32`, masks `(0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000)`, `mips=1`.
+   - `dwSize=124`, `dwFlags=0x2100F`, `pf_flags=0x41` (`DDPF_RGB | DDPF_ALPHAPIXELS`), `fourcc=0`, `dwRGBBitCount=32`, masks `(0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000)`.
+   - Full DX9 Mipmap Chain (`generate_mipmaps=True`, default): sets `dwMipMapCount=N` down to `1×1` and `caps1=0x401008` (`DDSCAPS_COMPLEX | DDSCAPS_TEXTURE | DDSCAPS_MIPMAP`), byte-verified against top WT Live skins to eliminate far-distance pinstripe and digital-pixel shimmering (pass `generate_mipmaps=False` / `--no-mipmaps` for single-mip output).
    - Memory byte order is **`BGRA`**.
 2. **`_c.dds` Alpha = `0` (Ground Vehicles)**:
    - Ground tank shaders use `_c.dds` Alpha as the default tiled camouflage blend factor (`0` = 100% custom skin, `255` = 100% covered by default camo).
@@ -25,24 +26,24 @@ Use `wt_skin_toolkit.check_normal_y_orientation()` to verify tangent normal vali
 
 ---
 
-## 3. Built-In 12 Declarative PBR Surface Presets (`wt_skin_toolkit.PBR_PRESETS`)
+## 3. Built-In 12 Declarative PBR Surface Presets (`wt_skin_toolkit.PBR_PRESETS`, WT Live 20-Skin Calibrated)
 
-Each preset defines `(R=Smoothness, B=Metallic)` for 8 physical zones plus `ao_base`, `ao_art`, `gamma`, and `edge_strength`.
+Each preset defines `(R=Smoothness, B=Metallic)` for 8 physical zones plus `ao_base`, `ao_art`, `gamma`, and `edge_strength`. All presets enforce dielectric character artwork (`art B = 0..6`) so anime faces/paint never turn metallic grey in sunlight.
 
 | Preset ID | 中文名称 | 分类 | `base` | `accent` | `art` | `metal` | `hub` | `rubber` | `ao_base` / `edge` |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `gloss_porcelain` | 冰瓷钢琴清漆 | 高光清漆 | `222 / 56` | `212 / 118` | `224 / 42` | `238 / 235` | `214 / 148` | `46 / 4` | `0.40 / 0.17` |
-| `gloss_metallic` | 豪华珠光金属 | 高光清漆 | `208 / 96` | `212 / 112` | `224 / 38` | `232 / 228` | `210 / 142` | `56 / 6` | `0.44 / 0.18` |
-| `candy_clearcoat` | 糖果电镀清漆 | 高光清漆 | `236 / 148` | `238 / 168` | `230 / 44` | `244 / 240` | `226 / 186` | `44 / 4` | `0.36 / 0.19` |
-| `ceramic_pastel` | 奶油釉面微光 | 高光清漆 | `188 / 18` | `192 / 28` | `204 / 16` | `220 / 212` | `196 / 108` | `48 / 4` | `0.34 / 0.11` |
-| `air_itasha_silk` | 航空丝缎痛机漆 | 空战专用 | `174 / 34` | `182 / 62` | `188 / 20` | `230 / 232` | `192 / 168` | `42 / 4` | `0.38 / 0.10` |
-| `air_stealth_ram` | 五代机吸波隐身 | 空战专用 | `114 / 32` | `132 / 48` | `148 / 22` | `216 / 226` | `144 / 96` | `38 / 3` | `0.46 / 0.12` |
-| `anodized_titanium` | 阳极氧化钛金 | 金属机能 | `176 / 214` | `186 / 224` | `194 / 34` | `226 / 240` | `192 / 218` | `42 / 4` | `0.52 / 0.21` |
-| `bare_aluminum` | 拉丝原铝蒙皮 | 金属机能 | `196 / 226` | `184 / 96` | `198 / 32` | `234 / 242` | `204 / 222` | `42 / 4` | `0.48 / 0.16` |
-| `tactical_satin` | 机能半哑烤漆 | 金属机能 | `146 / 48` | `152 / 56` | `182 / 24` | `178 / 192` | `156 / 92` | `48 / 4` | `0.58 / 0.14` |
-| `carbon_stealth` | 碳纤暗夜隐身 | 暗夜隐身 | `126 / 62` | `198 / 184` | `192 / 28` | `228 / 226` | `168 / 152` | `40 / 3` | `0.54 / 0.16` |
-| `weathered_matte` | 写实军用哑光 | 写实战场 | `92 / 22` | `96 / 26` | `118 / 14` | `168 / 198` | `110 / 68` | `38 / 2` | `0.66 / 0.20` |
-| `desert_dusty` | 沙尘战损重旧化 | 写实战场 | `64 / 12` | `72 / 16` | `94 / 10` | `148 / 176` | `86 / 48` | `32 / 2` | `0.72 / 0.24` |
+| `gloss_porcelain` | 冰瓷钢琴清漆 | 高光清漆 | `196 / 10` | `198 / 38` | `202 / 4` | `234 / 232` | `204 / 148` | `42 / 2` | `0.38 / 0.14` |
+| `gloss_metallic` | 豪华珠光金属 | 高光清漆 | `194 / 74` | `204 / 96` | `196 / 6` | `232 / 228` | `204 / 142` | `48 / 4` | `0.42 / 0.16` |
+| `candy_clearcoat` | 糖果电镀清漆 | 高光清漆 | `224 / 108` | `228 / 128` | `212 / 6` | `242 / 238` | `220 / 182` | `40 / 2` | `0.35 / 0.16` |
+| `ceramic_pastel` | 奶油釉面微光 | 高光清漆 | `176 / 4` | `182 / 10` | `184 / 0` | `216 / 212` | `188 / 108` | `44 / 2` | `0.32 / 0.10` |
+| `air_itasha_silk` | 航空丝缎痛机漆 | 空战专用 | `138 / 0` | `156 / 12` | `146 / 0` | `212 / 224` | `182 / 168` | `40 / 2` | `0.36 / 0.08` |
+| `air_stealth_ram` | 五代机吸波隐身 | 空战专用 | `104 / 14` | `132 / 28` | `128 / 0` | `206 / 220` | `138 / 96` | `36 / 2` | `0.46 / 0.11` |
+| `anodized_titanium` | 阳极氧化钛金 | 金属机能 | `96 / 16` | `186 / 192` | `152 / 0` | `218 / 232` | `184 / 206` | `38 / 2` | `0.50 / 0.19` |
+| `bare_aluminum` | 拉丝原铝蒙皮 | 金属机能 | `82 / 204` | `64 / 4` | `76 / 2` | `128 / 224` | `112 / 198` | `36 / 2` | `0.44 / 0.14` |
+| `tactical_satin` | 机能半哑烤漆 | 金属机能 | `128 / 6` | `142 / 16` | `148 / 0` | `176 / 196` | `142 / 92` | `42 / 2` | `0.54 / 0.13` |
+| `carbon_stealth` | 碳纤暗夜隐身 | 暗夜隐身 | `94 / 8` | `198 / 192` | `158 / 0` | `224 / 228` | `162 / 152` | `36 / 2` | `0.50 / 0.15` |
+| `weathered_matte` | 写实军用哑光 | 写实战场 | `86 / 0` | `96 / 0` | `94 / 0` | `158 / 204` | `96 / 48` | `34 / 0` | `0.64 / 0.18` |
+| `desert_dusty` | 沙尘战损重旧化 | 写实战场 | `54 / 0` | `64 / 0` | `72 / 0` | `138 / 186` | `76 / 36` | `28 / 0` | `0.70 / 0.22` |
 
 ---
 

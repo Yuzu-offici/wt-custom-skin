@@ -38,6 +38,8 @@ def main():
     ap.add_argument("--phys-mask", default=None, help="Optional body_phys_msk.png (ground) or air_mech_protect.png (air)")
     ap.add_argument("--label-prefix", default="Preview", help="Overlay label prefix on 3x2 grid")
     ap.add_argument("--gloss", action="store_true", help="Enable polished/silk clearcoat material simulation")
+    ap.add_argument("--fast-preview", action="store_true", help="Ultra-fast draft 6-view preview (6 samples, low bounces, 640x360 tiles, skips saving .blend)")
+    ap.add_argument("--engine", choices=["cycles", "eevee"], default="cycles", help="Render engine (default cycles; eevee for GPU-less draft preview)")
     ap.add_argument("--samples", type=int, default=48)
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
@@ -45,6 +47,14 @@ def main():
     ap.add_argument("--ruler", action="store_true", help="Overlay metric coordinate grid (meters) & safe_rect/safe_circle outlines on closeups")
     ap.add_argument("--closeup-size", type=int, default=1024, help="Square pixel resolution for ortho closeup renders")
     args = ap.parse_args(argv)
+
+    if args.fast_preview:
+        args.samples = min(args.samples, 6)
+        if args.width == 1280 and args.height == 720:
+            args.width, args.height = 640, 360
+        if args.closeup_size == 1024:
+            args.closeup_size = 640
+        args.out_blend = None
 
     prof = json.loads(Path(args.profile).read_text(encoding="utf-8"))
     is_air = (prof.get("vehicle_type") == "air")
@@ -179,27 +189,47 @@ def main():
                             node.inputs['Coat Roughness'].default_value = 0.05
 
     scene = bpy.context.scene
-    scene.render.engine = 'CYCLES'
-    try:
-        prefs = bpy.context.preferences.addons['cycles'].preferences
-        prefs.refresh_devices()
-        for backend in ('OPTIX', 'CUDA', 'HIP', 'METAL'):
+    if args.engine == "eevee":
+        for eng in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
             try:
-                prefs.compute_device_type = backend
-                prefs.get_devices()
-                devs = [d for d in prefs.devices if d.type == backend]
-                if devs:
-                    for d in prefs.devices:
-                        d.use = (d.type == backend)
-                    scene.cycles.device = 'GPU'
-                    break
+                scene.render.engine = eng
+                break
             except Exception:
                 pass
-    except Exception:
-        scene.cycles.device = 'CPU'
+        if hasattr(scene, "eevee") and hasattr(scene.eevee, "taa_render_samples"):
+            scene.eevee.taa_render_samples = max(4, min(16, args.samples))
+    else:
+        scene.render.engine = 'CYCLES'
+        try:
+            prefs = bpy.context.preferences.addons['cycles'].preferences
+            prefs.refresh_devices()
+            for backend in ('OPTIX', 'CUDA', 'HIP', 'METAL'):
+                try:
+                    prefs.compute_device_type = backend
+                    prefs.get_devices()
+                    devs = [d for d in prefs.devices if d.type == backend]
+                    if devs:
+                        for d in prefs.devices:
+                            d.use = (d.type == backend)
+                        scene.cycles.device = 'GPU'
+                        break
+                except Exception:
+                    pass
+        except Exception:
+            scene.cycles.device = 'CPU'
 
-    scene.cycles.samples = args.samples
-    scene.cycles.use_denoising = True
+        scene.cycles.samples = args.samples
+        scene.cycles.use_denoising = True
+        if args.fast_preview:
+            scene.cycles.max_bounces = 2
+            scene.cycles.diffuse_bounces = 1
+            scene.cycles.glossy_bounces = 1
+            scene.cycles.transmission_bounces = 1
+            scene.cycles.volume_bounces = 0
+            scene.cycles.transparent_max_bounces = 4
+            scene.cycles.use_adaptive_sampling = False
+            if hasattr(scene.render, "use_persistent_data"):
+                scene.render.use_persistent_data = True
     scene.render.resolution_x = args.width
     scene.render.resolution_y = args.height
     scene.view_settings.view_transform = 'AgX'
@@ -272,15 +302,18 @@ def main():
         bpy.ops.wm.save_as_mainfile(filepath=args.out_blend)
         print("SAVED_INSPECT_BLEND:", args.out_blend)
 
-    grid = Image.new('RGB', (960 * 3, 540 * 2), (16, 22, 34))
+    tile_w, tile_h = (640, 360) if args.fast_preview else (960, 540)
+    grid = Image.new('RGB', (tile_w * 3, tile_h * 2), (16, 22, 34))
     draw = ImageDraw.Draw(grid)
     for idx, (fn, label, _, _) in enumerate(views):
-        im = Image.open(out_dir / fn).convert('RGB').resize((960, 540), Image.Resampling.LANCZOS)
-        cx = (idx % 3) * 960
-        cy = (idx // 3) * 540
+        im = Image.open(out_dir / fn).convert('RGB')
+        if im.size != (tile_w, tile_h):
+            im = im.resize((tile_w, tile_h), Image.Resampling.LANCZOS)
+        cx = (idx % 3) * tile_w
+        cy = (idx // 3) * tile_h
         grid.paste(im, (cx, cy))
-        draw.rectangle([cx + 12, cy + 12, cx + 320, cy + 40], fill=(16, 24, 38))
-        draw.text((cx + 22, cy + 19), label, fill=(225, 240, 255))
+        draw.rectangle([cx + 10, cy + 10, cx + min(tile_w - 10, 320), cy + 36], fill=(16, 24, 38))
+        draw.text((cx + 18, cy + 16), label, fill=(225, 240, 255))
 
     grid_path = out_dir / f"{prof['unit_id']}_6view.png"
     grid.save(grid_path)

@@ -83,44 +83,51 @@ python ./scripts/prep_wt_vehicle.py --unit <unit_id> --model <model_name> --vehi
    ```powershell
    python ./scripts/bake_wt_skin.py --init-spec --profile <vehicle_profile.json> --blueprint <design_blueprint.json> --skin-name <skin_name> --out skin_spec.json
    ```
-2. Edit ONLY the `"decals"` array (and optional `"palette_override"` / `"pbr_override"` / `"base_coat"`) in `skin_spec.json`:
-   - Supported `base_coat.pattern` presets include `auto`, `clean_split`, `geometric_split`, `racing_stripe`, `splinter_camo`, `solid_tactical`, `dual_lr_split`, `ceremonial_livery`, `obsidian_ceremonial`, and `baroque_silver_livery`.
+2. Edit ONLY the `"decals"` array (and optional `"palette_override"` / `"pbr_override"` / `"base_coat"` / `"weathering"` / `"afterburner"` / `"preserve_native_regions"` / `"extra_units"`) in `skin_spec.json`:
+   - Supported `base_coat.pattern` presets include `auto`, `clean_split`, `geometric_split`, `racing_stripe`, `splinter_camo`, `digital_pixel_camo` (3D multi-scale pixel camo), `organic_camo` (3D soft-edge historical military camo), `mecha_hex_livery` (matte armor + metallic hexagonal honeycomb clusters), `bare_metal_paneled` (per-panel aluminum tonal modulation + matte anti-glare tulip), `solid_tactical`, `dual_lr_split`, `ceremonial_livery`, `obsidian_ceremonial`, and `baroque_silver_livery`. Also supports `base_coat.hazard_stripes: true` (ground skirt diagonal caution stripes) and `base_coat.use_radial_wheels: false` (for skirted tracked MBTs).
+   - Optional `"preserve_native_regions"` list (`mode: "uv_box" | "mask_file" | "alpha_cutout" | "source"` with `restore_c`, `restore_alpha`, `restore_n`) restores native unpacked Albedo (incl. cutout Alpha) and native `_n` (smoothness, metalness, raw un-smoothed normals) strictly **before** DX9 mipmap generation.
+   - Optional `"weathering"` block (`enabled`, `panel_variation`, `chipping_strength`, `dirt_strength`, `grime_strength`) couples Albedo weathering physically with `_n.dds` roughness/metalness (bare-steel chips `B=204`, matte dust/grime `R` drop, per-panel roughness modulation).
+   - Optional `"afterburner"` (`auto` | `theme` | `none` | `off`) generates theme-matched 4-frame `jet_flame_diamonds.dds` or transparent `no_jet_flame.dds` for early non-afterburning jets.
    - Optional `pbr_override` supports `edge_strength`, `ao_base`, `ao_art`, `gamma`, and `normal_strength` (edge-preserving bilateral smoothing of raw cast/mud micro-noise under gloss clearcoats).
-   - Each decal specifies: `"id"`, `"zone"` (e.g. `engine_deck`, `turret_top`, `ufp`, `left_side`, `right_side`, `rear_hull`, `top_planform`, `tail_left`), `"image"`, `"shape"` (`soft_rect` | `portrait` | `full_rect` | `circle` | `ring`), `"placement"` (`safe_rect` | `safe_circle` | `valid_bbox` | `manual`), `"scale"`, `"offset": [du, dv]`, `"rotation_deg"`, `"feather"`, `"z_order"`, plus optional `"custom_frame"` (for arbitrary sloped cheeks/panels) and `"allow_lr_mirror"` (for mirror-safe symmetric side-skirt ornaments).
+   - Each decal specifies: `"id"`, `"zone"` (e.g. `engine_deck`, `turret_top`, `ufp`, `left_side`, `right_side`, `rear_hull`, `top_planform`, `tail_left`), `"image"` (optional when using built-in vector shapes), `"shape"` (`soft_rect` | `portrait` | `full_rect` | `circle` | `ring` | **`text`** | **`mark`**), `"placement"` (`safe_rect` | `safe_circle` | `valid_bbox` | `manual`), `"scale"`, `"offset": [du, dv]`, `"rotation_deg"`, `"feather"`, `"z_order"`, plus optional `"custom_frame"` (for arbitrary sloped cheeks/panels), `"allow_lr_mirror"` (for mirror-safe symmetric side-skirt ornaments), and **`"mirror_pair": true`** (auto-expands a single left/right decal into two independent opposite-side decals using exact right-handed tangent symmetry `u -> -u`, keeping text forward-readable while mirroring directional icons/artwork symmetrically; override via `"mirror_flip_x": true|false`).
+   - **Native Declarative Vector Text & Tactical Marks (Zero External PNGs)**: Set `shape: "text"` (`text`, `text_color`, `font`: `bold|mono|stencil|sans|serif|zh`, `tracking`, `stroke_width`, `bg_color`, `border_color`, `bg_cut`) to render crisp multi-line/CJK callsigns directly from `skin_spec.json` (editing a vehicle number re-bakes ONLY that layer via SHA-256 cache in ~3–4s). Set `shape: "mark"` (`mark: {"kind": "plate"|"frame"|"chevron"|"arrow"|"hazard_band"|"bands"|"star"|"stencil_box"|"ticks", ...}`) for 2× supersampled procedural military markings without writing helper Pillow scripts.
    - **Circular emblems / rings (`shape: "circle"` or `"ring"`, `placement: "safe_circle"`)**: Automatically placed at the exact unoccluded `safe_circle.center` inside `safe_circle.max_radius * scale` with 1:1 aspect ratio, 6% guard padding, and depth-slab gating — mathematically guaranteed **zero hatch/projection notches**!
    - **Multi-turn user refinements**: Modify ONLY the specific JSON fields in `skin_spec.json` (e.g. adjust `scale`, `offset`, `zone`, `pbr_preset`, `palette_override`) and re-run `bake_wt_skin.py` + `compose_wt_skin.py` — never rewrite custom scripts from scratch.
-3. Run the unified Cycles GPU 3D baker (enforces `extension='CLIP'`, strict normal + 3D depth-slab gating, exact right-handed tangent frames `T_u × T_v = N_proj`, native aspect-ratio preservation, and automatic 3D radial cylindrical wheel/hub baking from `detected_wheels`):
+3. Run the unified Cycles GPU 3D baker (enforces `extension='CLIP'`, strict normal + 3D depth-slab gating, exact right-handed tangent frames `T_u × T_v = N_proj`, native aspect-ratio preservation, automatic 3D radial cylindrical wheel/hub baking, and **SHA-256 per-part & per-decal incremental caching** — unchanged base coats & decals skip re-baking automatically, cutting single-decal refinement time from ~140s to ~12s; pass `--force` to ignore cache, and pass `--brief` to suppress verbose Blender logs into `_logs/` and print a compact JSON receipt to save LLM tokens):
    ```powershell
-   python ./scripts/bake_wt_skin.py --spec skin_spec.json
+   python ./scripts/bake_wt_skin.py --spec skin_spec.json --brief
    ```
 - See [blender_3d_pitfalls.md](./references/blender_3d_pitfalls.md) for custom/advanced Blender GPU details.
 
 ## Step 5: Deterministic Multi-Zone UV-Isolated Composite, Auto-QC & 6-View Preview (Before Game Deployment)
 
-Run [compose_wt_skin.py](./scripts/compose_wt_skin.py) **without `--deploy`** first (add `--closeup auto --ruler` whenever inspecting fine details like turret emblems or engine decks):
+Run [compose_wt_skin.py](./scripts/compose_wt_skin.py) **without `--deploy`** first (pass `--brief` to keep LLM context ultra-compact with JSON receipts; use `--fast-preview` during rapid multi-turn layout tweaks for 6-sample 640×360 draft 6-view renders without writing `.blend`, then switch to full `--render-preview` for final Stage C review; add `--closeup auto --ruler` whenever inspecting fine details like turret emblems or engine decks):
 ```powershell
-python ./scripts/compose_wt_skin.py --spec skin_spec.json --render-preview [--closeup auto --ruler]
+python ./scripts/compose_wt_skin.py --spec skin_spec.json --render-preview --brief [--fast-preview] [--closeup auto --ruler]
 ```
 What this enforces automatically:
 1. Isolates every decal layer via `wt_skin_toolkit.isolate_decal_layers()` — automatically masking out `body_uv_conflict.png` / `turret_uv_conflict.png` (eliminates radiator grille / mudguard / shared-UV tearing), left/right mirrors, ground wheels/hubs, aircraft mechanical bays/nozzles, and enforcing `z_order` priority.
 2. Composites 3D Cycles AO + micro-rivets (ground) or pure normal-map aviation seams (`pure_normal=True`, zero stock decal ghosting on aircraft) + edge bevel highlights via `apply_3d_ao_and_edge(..., preset=bp["pbr_calibrated"])`.
-3. **Runs Automatic 3D Quantitative Integrity QC ([qc_wt_skin.py](./scripts/qc_wt_skin.py)) -> `qc_report.json`**:
+3. **Runs Automatic 3D Quantitative Integrity & 3-Tier Surface QC ([qc_wt_skin.py](./scripts/qc_wt_skin.py)) -> `qc_report.json`**:
    - Raycasts every decal against the full 3D mesh (`BVHTree`) AND final isolated UV masks to measure true 3D `visible_completeness_pct`, 36-sector `circle_roundness_pct`, exact `occluders` (turret/hatch/`net_*`/`mg_*`), directional `notch_direction`, fragmentation, and generates exact numeric `suggested_spec_patch` (`offset`, `scale`) for `skin_spec.json`.
+   - **3-Tier Surface Checks (`surface_checks`)**: (a) true 3D **UV seam CIELAB $\Delta E$ color-mismatch audit** (`uv_seam_audit`), (b) **Mip-3 far-distance readability & contrast retention audit** (`mipmap_readability`, flags `LOW_MIP_CONTRAST_LOSS`), and (c) **mirrored-text risk detection** (`mirrored_text_risks`, flags `MIRRORED_TEXT_RISK` when an `allow_lr_mirror: true` decal contains asymmetric text-like stroke bands).
    - **Mandatory Self-Repair Loop (Critical for DeepSeek / text-only models)**: If `qc_report.json` reports `status="fail"` (e.g., `CIRCLE_NOTCH_DETECTED`, `OCCLUDED_BY_OTHER_PART`, `CLIPPED_OFF_ARMOR_EDGE`), apply `suggested_spec_patch` in `skin_spec.json` and re-run `bake_wt_skin.py` + `compose_wt_skin.py` before presenting the preview!
-4. Writes final preview PNGs ONLY to workspace `final_png/` and renders the `3×2` 6-view preview (plus optional orthographic `closeup_<zone>_ruler.png` metric grid views) via [render_wt_6view.py](./scripts/render_wt_6view.py) — **without touching `UserSkins`**.
+4. Writes final preview PNGs ONLY to workspace `final_png/`, automatically emits **orange UV-conflict & native-preserve diagnostic maps** (`final_png/_diagnostics/*_conflict_diag.png`), auto-archives a **revision snapshot** (`revisions/rev_NNN/` storing `skin_spec.json`, `qc_report.json`, and 6-view preview — supporting `--list-revisions`, `--rollback <N>`, and `--compare <A>,<B>` side-by-side A/B contact sheets), and renders the `3×2` 6-view preview (plus optional orthographic `closeup_<zone>_ruler.png` metric grid views) via [render_wt_6view.py](./scripts/render_wt_6view.py) — **without touching `UserSkins`**. Pass `--export-studio` (or run [export_studio_preview.py](./scripts/export_studio_preview.py)) to generate a zero-CDN offline **3D/2D interactive decal positioning workbench** (`studio_preview.html`) that exports updated `skin_spec.json`.
 5. Inspect the 6-view contact sheet (and closeups if rendered) + `qc_report.json`, then present the Stage C **6-View Preview + Refinement Menu** to the user.
 
-## Step 6: Confirmed DX9 Deployment to `UserSkins` & Hot-Reload
+## Step 6: Confirmed DX9 Deployment to `UserSkins`, Static Verification & WT Live Packaging
 
-Once the user confirms satisfaction with the 6-view preview (or requests immediate export), run the exact same command with `--deploy`:
+Once the user confirms satisfaction with the 6-view preview (or requests immediate export), run the exact same command with `--deploy` (add `--family-blks` for UV-compatibility-checked multi-variant `.blk` + gap-slot auto-fill, `--pack-wtlive` to build a clean 2-layer WT Live release `.zip`, or `--no-mipmaps` to opt out of DX9 full mipmaps):
 ```powershell
-python ./scripts/compose_wt_skin.py --spec skin_spec.json --deploy
+python ./scripts/compose_wt_skin.py --spec skin_spec.json --deploy [--family-blks] [--pack-wtlive] [--brief]
 ```
 This automatically:
-1. Reconstructs multi-zone `_n.dds` from unpacked `*_n_normal.png` via `build_normal_dds_from_preset()`.
-2. Coordinates ground accessories + national camo-tile fallback (while skipping `net_*` / `optic_glass*` cutouts) OR aircraft pylons/drop-tanks + `clean_air_detail=True`.
-3. Exports ONLY clean 128-byte classic DX9 `A8R8G8B8` `.dds` and `.blk` files into `UserSkins/<skin_name>/` (with automatic stray-PNG guard).
-4. Remind the user to select the skin in War Thunder's hangar and press `Alt + F9` to hot-reload (and that any future tweaks only need editing `skin_spec.json`).
+1. Reconstructs multi-zone `_n.dds` from unpacked `*_n_normal.png` via `build_normal_dds_from_preset()` (with physical weathering/panel-variation roughness coupling and pre-mipmap `preserve_native_regions` restoration).
+2. Coordinates ground accessories + national camo-tile fallback (while skipping `net_*` / `optic_glass*` cutouts) OR aircraft pylons/drop-tanks + `clean_air_detail=True` + optional theme `jet_flame_diamonds.dds`.
+3. With `--family-blks`, classifies sibling family variants via `classify_family_variant_compatibility()` into `direct_compatible`, `addon_slot_gap` (auto-generating matching theme textures for variant-only slots such as `t_80ud_478be_c*` or `m1a2_sep_c*`), and `uv_incompatible` (safely skipped to prevent cross-topology UV smearing).
+4. Exports ONLY clean 128-byte classic DX9 `A8R8G8B8` mipmapped `.dds` and `.blk` files into `UserSkins/<skin_name>/` (with automatic stray-PNG guard), runs **static pre-deploy verification (`verify_skin_delivery()`)** checking `.blk` targets, exact filename case, 128B DX9 headers (rejecting `DX10`), power-of-2 dimensions, and mipmap byte completeness, and writes a SHA-256 `delivery_receipt.json` to workspace `final_dir` (never polluting `UserSkins`).
+5. When `--pack-wtlive` is passed, packages the verified skin folder + bilingual `README.txt` into `<work_dir>/releases/<skin_name>_wtlive.zip`.
+6. Remind the user to select the skin in War Thunder's hangar and press `Alt + F9` to hot-reload (and that any future tweaks only need editing `skin_spec.json`).
 
 ## Step 7 (Aircraft Add-On): Custom 3D Missiles, Drop Tanks, Pods & Guided Bombs (`paint_wt_ordnance.py`)
 

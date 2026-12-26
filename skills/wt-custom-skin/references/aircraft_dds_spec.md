@@ -17,15 +17,15 @@ Empirically calibrated against 5 real War Thunder aircraft UserSkins (F/A-18D, J
 
 ---
 
-## 2. Aircraft-Calibrated PBR Presets (`wt_skin_toolkit.PBR_PRESETS`)
+## 2. Aircraft-Calibrated PBR Presets (`wt_skin_toolkit.PBR_PRESETS`, WT Live 20-Skin Calibrated)
 
-In bright high-altitude sunlight, ground-tank high-gloss clearcoat (`R=222`) can blow out wing artwork into solid white glare. Prefer aircraft-calibrated presets:
+Empirical telemetry across the top 10 most-downloaded WT Live aircraft skins (F-4, F-15, F-14, MiG-21, F/A-18, Su-33, CL-13 Sabre) proves painted airframes use pure dielectric paint (`B=0`) with satin smoothness (`R=102..145`), while bare aluminum uses brushed satin metal (`R=66..91, B=197..211`) contrasted against matte painted markings (`B=0..4`):
 
 | Preset ID | 中文名称 | `base (R/B)` | `art (R/B)` | `dark/radome` | `metal/nozzle` | Best For |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| `air_itasha_silk` | 航空丝缎痛机漆 | `174 / 34` | `188 / 20` | `78 / 6` | `230 / 232` | 痛机 / 纪念涂装（高空阳光不过曝、立绘通透、雷达罩哑光、尾喷口裸金属） |
-| `air_stealth_ram` | 五代机吸波隐身 | `114 / 32` | `148 / 22` | `84 / 14` | `216 / 226` | F-35 / J-20 / Su-57 / 现代低可视数码迷彩（实测对齐 `f_35a_n.dds` `R=115, B=31`） |
-| `bare_aluminum` | 拉丝原铝蒙皮 | `196 / 226` | `198 / 32` | `168 / 198` | `234 / 242` | 冷战银翼喷气机 / 二战裸金属战机 |
+| `air_itasha_silk` | 航空丝缎痛机漆 | `138 / 0` | `146 / 0` | `72 / 0` | `212 / 224` | 痛机 / 纪念涂装（对标 WT Live 前五痛机实测，高空阳光不过曝、立绘通透不灰脸、雷达罩哑光、尾喷口裸金属） |
+| `air_stealth_ram` | 五代机吸波隐身 | `104 / 14` | `128 / 0` | `74 / 4` | `206 / 220` | F-35 / J-20 / Su-57 / F/A-18 / 现代低可视数码迷彩 |
+| `bare_aluminum` | 拉丝原铝蒙皮 | `82 / 204` | `76 / 2` | `48 / 0` | `128 / 224` | 冷战银翼喷气机 / 二战裸金属战机（对标 8K 哈特曼佩刀，分板微色差 × 哑光涂漆识别带） |
 
 ---
 
