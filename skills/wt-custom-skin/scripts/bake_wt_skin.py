@@ -1089,6 +1089,7 @@ def _run_blender_inner(args):
         bpy.context.collection.objects.link(dup_obj)
         bm = bmesh.new()
         bm.from_mesh(dup_mesh)
+        uv_lay = bm.loops.layers.uv.active
         mw_local = main_obj.matrix_world
         m3_local = mw_local.to_3x3()
         to_del = []
@@ -1096,6 +1097,15 @@ def _run_blender_inner(args):
             if f.material_index not in mat_set:
                 to_del.append(f)
                 continue
+            # Filter degenerate full-UV dummy/sensor quads (tiny 3D area spanning whole [0..1]x[0..1] UV)
+            if uv_lay is not None and len(f.loops) >= 3:
+                us = [l[uv_lay].uv.x for l in f.loops]
+                vs = [l[uv_lay].uv.y for l in f.loops]
+                du_uv = max(us) - min(us)
+                dv_uv = max(vs) - min(vs)
+                if (du_uv > 0.45 and dv_uv > 0.45) or (du_uv * dv_uv > 0.16 and f.calc_area() < 0.25):
+                    to_del.append(f)
+                    continue
             if pred is not None:
                 c_w = mw_local @ f.calc_center_median()
                 n_w = (m3_local @ f.normal).normalized()
@@ -1906,7 +1916,7 @@ def _run_blender_inner(args):
             depth_range = None
 
         # Compute exact world-meter projection box [u0, u1, v0, v1]
-        if placement == "manual" and dec.get("bounds") and len(dec["bounds"]) == 4:
+        if placement in ("manual", "bounds") and dec.get("bounds") and len(dec["bounds"]) == 4:
             u0, u1, v0, v1 = [float(b) for b in dec["bounds"]]
         elif zi and (placement == "safe_circle" or pdec["is_circle"]):
             sc = zi["safe_circle"]

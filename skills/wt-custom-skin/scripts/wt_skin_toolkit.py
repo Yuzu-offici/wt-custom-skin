@@ -24,6 +24,7 @@ import struct
 import subprocess
 import time
 import zipfile
+from pathlib import Path
 import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFont
@@ -1175,7 +1176,7 @@ def generate_aircraft_afterburner_texture(
 
     out_p = os.path.join(skin_dir, "jet_flame_diamonds.dds")
     write_dx9_dds(canvas_rgb, out_p, vehicle_type="air", alpha_mask=canvas_a, generate_mipmaps=generate_mipmaps)
-    return [("jet_flame_diamonds*", "jet_flame_diamonds.dds")]
+    return [("jet_flame_diamonds*", "jet_flame_diamonds.dds"), ("jet_flame*", "jet_flame_diamonds.dds")]
 
 
 # ======================== 同族衍生载具多 .blk 家族与 UV 兼容性映射表（P2-6 实测校验） ========================
@@ -1980,26 +1981,30 @@ def build_uv_conflict_diagnostic_map(
 
 
 # ======================== P1-3: 交付静态校验、回执与 WT Live 打包 ========================
-def inspect_dds_header(dds_path):
+def _inspect_dds_bytes(hdr, fsize, filename):
     """
-    解析并校验经典 DX9 DDS 二进制文件头（拒绝 DX10 扩展头，验证 2 的幂尺寸、A8R8G8B8 字节数与 Mipmap 链完整性）。
+    解析并校验 DDS 二进制文件头（支持从磁盘或 .zip 流中仅读取前 148 字节完成极速检验）。
+    强制拒绝 DX10 扩展头，验证 2 的幂尺寸、A8R8G8B8 / DXT1-5 / ATI1-2 像素字节与 Mipmap 链完整性。
     """
     issues = []
-    if not os.path.isfile(dds_path):
-        return {"ok": False, "path": str(dds_path), "issues": ["FILE_MISSING"]}
-    fsize = os.path.getsize(dds_path)
-    if fsize < 128:
-        return {"ok": False, "path": str(dds_path), "size_bytes": fsize, "issues": ["FILE_TOO_SMALL_LT_128B"]}
-
-    with open(dds_path, "rb") as f:
-        hdr = f.read(128)
+    warnings = []
+    if fsize < 128 or len(hdr) < 128:
+        return {
+            "ok": False, "file": filename, "format": "UNKNOWN",
+            "width": 0, "height": 0, "mip_count": 0, "alpha_capable": False,
+            "size_bytes": fsize, "issues": ["FILE_TOO_SMALL_LT_128B"], "warnings": [],
+        }
     if hdr[:4] != b"DDS ":
-        return {"ok": False, "path": str(dds_path), "size_bytes": fsize, "issues": ["INVALID_DDS_MAGIC"]}
+        return {
+            "ok": False, "file": filename, "format": "UNKNOWN",
+            "width": 0, "height": 0, "mip_count": 0, "alpha_capable": False,
+            "size_bytes": fsize, "issues": ["INVALID_DDS_MAGIC"], "warnings": [],
+        }
 
     dwSize, dwFlags, height, width, pitch, depth, mip_count = struct.unpack_from("<7I", hdr, 4)
     pfSize, pfFlags, fourcc_bytes, rgb_bpp, r_mask, g_mask, b_mask, a_mask = struct.unpack_from("<2I4s5I", hdr, 76)
     dwCaps1 = struct.unpack_from("<I", hdr, 108)[0]
-    fourcc = fourcc_bytes.decode("ascii", errors="ignore").strip("\x00")
+    fourcc = fourcc_bytes.decode("ascii", errors="ignore").strip("\x00 ")
 
     if dwSize != 124:
         issues.append(f"BAD_HEADER_SIZE:{dwSize}")
@@ -2011,13 +2016,22 @@ def inspect_dds_header(dds_path):
         issues.append(f"NON_POWER_OF_TWO_DIM:{width}x{height}")
 
     mips_eff = max(1, mip_count)
+    max_possible_mips = max(width, height).bit_length() if (width > 0 and height > 0) else 1
+    if mips_eff > max_possible_mips:
+        issues.append(f"EXCESSIVE_MIP_COUNT:{mips_eff}>{max_possible_mips}")
+    elif mips_eff > 1 and mips_eff < max_possible_mips:
+        warnings.append(f"INCOMPLETE_MIP_CHAIN:{mips_eff}/{max_possible_mips}")
+
     fmt = "UNKNOWN"
-    if (pfFlags & 0x41) == 0x41 and rgb_bpp == 32:
-        fmt = "DX9_A8R8G8B8"
+    alpha_capable = False
+    if (pfFlags & 0x40) and rgb_bpp in (24, 32):
+        alpha_capable = bool((pfFlags & 0x1) or a_mask)
+        fmt = "DX9_A8R8G8B8" if (rgb_bpp == 32 and alpha_capable) else f"DX9_RGB{rgb_bpp}"
+        bpp_bytes = rgb_bpp // 8
         exp_bytes = 128
         cw, ch = width, height
         for _ in range(mips_eff):
-            exp_bytes += cw * ch * 4
+            exp_bytes += cw * ch * bpp_bytes
             cw, ch = max(1, cw // 2), max(1, ch // 2)
         if fsize != exp_bytes:
             issues.append(f"BYTE_LENGTH_MISMATCH:actual={fsize},expected={exp_bytes}")
@@ -2025,131 +2039,471 @@ def inspect_dds_header(dds_path):
             issues.append(f"BAD_MIP_CAPS1:0x{dwCaps1:x}")
     elif pfFlags & 0x4:
         fmt = f"DX9_{fourcc}"
-        if fourcc not in ("DXT1", "DXT3", "DXT5"):
+        block_bytes = {
+            "DXT1": 8, "DXT2": 16, "DXT3": 16, "DXT4": 16, "DXT5": 16,
+            "ATI1": 8, "ATI2": 16, "BC4U": 8, "BC4S": 8, "BC5U": 16, "BC5S": 16,
+        }.get(fourcc)
+        alpha_capable = fourcc in ("DXT2", "DXT3", "DXT4", "DXT5")
+        if block_bytes is not None:
+            exp_bytes = 128
+            cw, ch = width, height
+            for _ in range(mips_eff):
+                exp_bytes += ((cw + 3) // 4) * ((ch + 3) // 4) * block_bytes
+                cw, ch = max(1, cw // 2), max(1, ch // 2)
+            if fsize < exp_bytes:
+                issues.append(f"BYTE_LENGTH_TRUNCATED:actual={fsize},expected>={exp_bytes}")
+        elif fourcc != "DX10":
             issues.append(f"UNSUPPORTED_FOURCC:{fourcc}")
     else:
         issues.append(f"UNSUPPORTED_PIXEL_FORMAT:flags=0x{pfFlags:x},bpp={rgb_bpp}")
 
     return {
         "ok": len(issues) == 0,
-        "file": os.path.basename(dds_path),
+        "file": filename,
         "format": fmt,
         "width": width,
         "height": height,
         "mip_count": mips_eff,
+        "alpha_capable": alpha_capable,
         "caps1_hex": f"0x{dwCaps1:x}",
         "size_bytes": fsize,
         "issues": issues,
+        "warnings": warnings,
     }
 
 
-def verify_skin_delivery(skin_dir, strict_case=True):
+def _inspect_tga_bytes(hdr, fsize, filename):
+    """解析并校验 TGA (8/15/16/24/32-bit, 未压缩/RLE) 文件头与字节完整性。"""
+    issues = []
+    warnings = []
+    if fsize < 18 or len(hdr) < 18:
+        return {
+            "ok": False, "file": filename, "format": "TGA",
+            "width": 0, "height": 0, "mip_count": 1, "alpha_capable": False,
+            "size_bytes": fsize, "issues": ["TGA_HEADER_TOO_SMALL"], "warnings": [],
+        }
+    id_len = hdr[0]
+    img_type = hdr[2]
+    cmap_len = struct.unpack_from("<H", hdr, 5)[0]
+    cmap_depth = hdr[7]
+    width, height, bpp = struct.unpack_from("<HHB", hdr, 12)
+    if img_type not in (1, 2, 3, 9, 10, 11):
+        issues.append(f"TGA_INVALID_TYPE:{img_type}")
+    if width < 4 or height < 4:
+        issues.append(f"TGA_INVALID_DIM:{width}x{height}")
+    if bpp not in (8, 15, 16, 24, 32):
+        issues.append(f"TGA_INVALID_BPP:{bpp}")
+    pixel_offset = 18 + id_len + cmap_len * ((cmap_depth + 7) // 8)
+    if pixel_offset >= fsize:
+        issues.append("TGA_NO_PIXEL_DATA")
+    elif img_type < 9 and not issues:
+        exp_min = pixel_offset + width * height * ((bpp + 7) // 8)
+        if fsize < exp_min:
+            issues.append(f"TGA_PIXEL_DATA_TRUNCATED:actual={fsize},expected>={exp_min}")
+    elif img_type >= 9:
+        warnings.append("TGA_RLE_HEADER_ONLY_CHECKED")
+
+    return {
+        "ok": len(issues) == 0,
+        "file": filename,
+        "format": f"TGA{bpp}",
+        "width": width,
+        "height": height,
+        "mip_count": 1,
+        "alpha_capable": (bpp == 32),
+        "size_bytes": fsize,
+        "issues": issues,
+        "warnings": warnings,
+    }
+
+
+def inspect_dds_header(dds_path):
+    """
+    解析并校验经典 DX9 DDS 二进制文件头（拒绝 DX10 扩展头，验证 2 的幂尺寸、A8R8G8B8 字节数与 Mipmap 链完整性）。
+    """
+    if not os.path.isfile(dds_path):
+        return {"ok": False, "path": str(dds_path), "issues": ["FILE_MISSING"]}
+    fsize = os.path.getsize(dds_path)
+    with open(dds_path, "rb") as f:
+        hdr = f.read(148)
+    return _inspect_dds_bytes(hdr, fsize, os.path.basename(dds_path))
+
+
+def inspect_tga_header(tga_path):
+    """解析并校验 TGA 文件头。"""
+    if not os.path.isfile(tga_path):
+        return {"ok": False, "path": str(tga_path), "issues": ["FILE_MISSING"]}
+    fsize = os.path.getsize(tga_path)
+    with open(tga_path, "rb") as f:
+        hdr = f.read(32)
+    return _inspect_tga_bytes(hdr, fsize, os.path.basename(tga_path))
+
+
+def _strip_blk_comments(text):
+    """保留引号内字面量，安全剥离 .blk 中的 // 单行注释与 /* ... */ 块注释。"""
+    pattern = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.DOTALL)
+    return pattern.sub(lambda m: m.group(0) if m.group(0)[0] in ('"', "'") else " ", text)
+
+
+def _norm_rel_posix(raw_path):
+    s = str(raw_path or "").replace("\\", "/").strip()
+    if not s or "\x00" in s or ":" in s or s.startswith("/"):
+        raise ValueError(f"UNSAFE_RELATIVE_PATH:{s}")
+    parts = [p for p in s.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        raise ValueError(f"PATH_TRAVERSAL:{s}")
+    return "/".join(parts)
+
+
+def _load_profile_hints(profile_path):
+    """从 vehicle_profile.json（或兼容结构）提取合法材质贴图键集合与原图宽高提示。"""
+    keys = set()
+    size_hints = {}
+    if not profile_path or not os.path.isfile(profile_path):
+        return keys, size_hints
+    try:
+        data = json.loads(Path(profile_path).read_text(encoding="utf-8-sig"))
+    except Exception:
+        return keys, size_hints
+
+    # vehicle_profile.json schema (prep_wt_vehicle.py)
+    for bucket in ("slots", "texture_slots", "materials"):
+        items = data.get(bucket)
+        if isinstance(items, list):
+            for row in items:
+                if not isinstance(row, dict):
+                    continue
+                for fk in ("c_tex", "n_tex", "a_tex", "color", "surface", "t1", "texture", "prefix", "tex_prefix"):
+                    val = row.get(fk)
+                    if isinstance(val, str) and val.strip():
+                        stem = os.path.splitext(os.path.basename(val.strip()))[0]
+                        keys.add(stem)
+                        if stem.endswith(("_c", "_n", "_a")):
+                            keys.add(stem)
+                # Size hint if present
+                w = row.get("width") or (row.get("size")[0] if isinstance(row.get("size"), list) and len(row.get("size")) == 2 else None)
+                h = row.get("height") or (row.get("size")[1] if isinstance(row.get("size"), list) and len(row.get("size")) == 2 else None)
+                if w and h:
+                    for fk in ("c_tex", "n_tex", "a_tex", "color", "surface", "prefix"):
+                        val = row.get(fk)
+                        if isinstance(val, str) and val.strip():
+                            size_hints[os.path.splitext(os.path.basename(val.strip()))[0]] = (int(w), int(h))
+    # Also inspect unpacked textures dict if present
+    tex_map = data.get("textures")
+    if isinstance(tex_map, dict):
+        for k, v in tex_map.items():
+            keys.add(k)
+            if isinstance(v, list) and v and isinstance(v[0], dict) and v[0].get("width") and v[0].get("height"):
+                size_hints[k] = (int(v[0]["width"]), int(v[0]["height"]))
+            elif isinstance(v, dict) and v.get("width") and v.get("height"):
+                size_hints[k] = (int(v["width"]), int(v["height"]))
+    # Extract stems from unpacked_textures list of file paths
+    for p_str in data.get("unpacked_textures", []) or []:
+        if isinstance(p_str, str) and os.path.isfile(p_str):
+            stem = os.path.splitext(os.path.basename(p_str))[0]
+            keys.add(stem)
+            try:
+                with Image.open(p_str) as im:
+                    size_hints[stem] = im.size
+            except Exception:
+                pass
+    return keys, size_hints
+
+
+def verify_skin_delivery(skin_dir, strict_case=True, unit_id=None, profile_path=None):
     """
     部署前/交付前静态全检（无须启动游戏或 Blender）：
-      1. 校验 UserSkins 目录洁净度（零 .png/.jpg/.webp/.blend/.json 残留）
-      2. 校验每个 .blk 头部 `name:t="user"`、零冲突重复 `from:t`、每个 `to:t` 存在且大小写完全一致
-      3. 逐一校验所有引用 .dds 的 128 字节经典 DX9 头（拒绝 DX10）、2 的幂尺寸与 Mipmap 字节完整性
-      4. 为所有有效文件计算 SHA-256 指纹清单，支持幂等校验与回执归档
+      - 统一支持：UserSkins 涂装目录、单个 .blk 文件、以及 .zip 发布压缩包（免解压校验）
+      1. 校验安全与洁净度（拒绝符号链接/junction/路径穿越；目录模式下拒绝 .png/.jpg/.webp/.blend/.json 残留）
+      2. 校验 .blk 注释剥离后括号/引号配对、`name:t="user"`、零冲突重复 `from:t`、`set_tex` 必填 `param`、
+         以及每个 `to:t` 存在且大小写一致
+      3. 逐一校验所有引用 .dds（经典 128B DX9 头、拒绝 DX10、Mipmap 完整性）与 .tga（8/15/16/24/32-bit）
+         及 `set_tex` / `*_n` 槽位的 Alpha 通道能力
+      4. 可选按 `unit_id` 验证精确 `<unit_id>.blk` 存在性，按 `profile_path` 核验 `from` 通配符命中与宽高比
+      5. 为所有有效文件计算 SHA-256 指纹清单，支持幂等校验与回执归档
     """
+    import fnmatch
+    import stat as _stat
+    import zipfile
+
     errors = []
     warnings = []
-    if not skin_dir or not os.path.isdir(skin_dir):
+    if not skin_dir or not os.path.exists(skin_dir):
         return {
-            "verdict": "fail", "skin_dir": str(skin_dir),
-            "errors": ["SKIN_DIR_NOT_FOUND"], "warnings": [],
-            "blks": [], "dds_files": [], "sha256_manifest": {},
+            "verdict": "fail", "skin_dir": str(skin_dir), "source_type": "missing",
+            "errors": ["SKIN_PATH_NOT_FOUND"], "warnings": [],
+            "blks": [], "dds_files": [], "tga_files": [], "sha256_manifest": {},
         }
 
-    entries_exact = sorted(os.listdir(skin_dir))
-    files_exact = {name for name in entries_exact if os.path.isfile(os.path.join(skin_dir, name))}
-    files_lower = {name.lower(): name for name in files_exact}
+    src_path = Path(skin_dir).resolve()
+    is_single_blk = src_path.is_file() and src_path.suffix.lower() == ".blk"
+    is_zip = src_path.is_file() and src_path.suffix.lower() == ".zip"
+    if not (src_path.is_dir() or is_single_blk or is_zip):
+        return {
+            "verdict": "fail", "skin_dir": str(skin_dir), "source_type": "unsupported",
+            "errors": ["UNSUPPORTED_SOURCE_TYPE"], "warnings": [],
+            "blks": [], "dds_files": [], "tga_files": [], "sha256_manifest": {},
+        }
+
+    source_type = "zip" if is_zip else ("single_blk" if is_single_blk else "dir")
+    material_keys, size_hints = _load_profile_hints(profile_path)
+
+    # Virtual file table: rel_posix -> (handle, size_bytes)
+    entries = {}
+    folded = {}
+    zf = None
+
+    def _register(rel_raw, handle, fsize):
+        try:
+            rel_p = _norm_rel_posix(rel_raw)
+        except ValueError as e:
+            errors.append(str(e))
+            return
+        k_low = rel_p.lower()
+        if k_low in folded:
+            errors.append(f"DUPLICATE_OR_CASE_COLLISION_PATH:{rel_p}")
+        folded[k_low] = rel_p
+        entries[rel_p] = (handle, fsize)
+
+    def _read_bytes(rel_p, limit=None):
+        handle, fsize = entries[rel_p]
+        if zf is not None:
+            with zf.open(handle, "r") as fh:
+                return (fh.read(limit) if limit is not None else fh.read()), fsize
+        with open(handle, "rb") as fh:
+            return (fh.read(limit) if limit is not None else fh.read()), fsize
 
     disallowed_ext = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".blend", ".blend1", ".json", ".log", ".tmp"}
-    for fn in sorted(files_exact):
-        ext = os.path.splitext(fn)[1].lower()
-        if ext in disallowed_ext:
-            errors.append(f"STRAY_NON_GAME_FILE:{fn}")
-    for name in entries_exact:
-        if os.path.isdir(os.path.join(skin_dir, name)):
-            warnings.append(f"UNEXPECTED_SUBDIR:{name}")
 
-    blk_files = sorted(fn for fn in files_exact if fn.lower().endswith(".blk"))
-    if not blk_files:
-        errors.append("NO_BLK_FILE_FOUND")
+    try:
+        if is_zip:
+            try:
+                zf = zipfile.ZipFile(str(src_path), "r")
+            except zipfile.BadZipFile:
+                return {
+                    "verdict": "fail", "skin_dir": str(skin_dir), "source_type": "zip",
+                    "errors": ["BAD_ZIP_ARCHIVE"], "warnings": [],
+                    "blks": [], "dds_files": [], "tga_files": [], "sha256_manifest": {},
+                }
+            for info in zf.infolist():
+                if _stat.S_ISLNK(info.external_attr >> 16):
+                    errors.append(f"ZIP_SYMLINK_FORBIDDEN:{info.filename}")
+                    continue
+                if info.is_dir():
+                    continue
+                _register(info.filename, info, info.file_size)
+        else:
+            root_dir = src_path.parent if is_single_blk else src_path
+            for dirpath, dirnames, filenames in os.walk(str(root_dir), followlinks=False):
+                dp = Path(dirpath)
+                # Detect symlinks / junctions on subdirs
+                safe_dirs = []
+                for dn in sorted(dirnames):
+                    sub = dp / dn
+                    is_junc = hasattr(sub, "is_junction") and sub.is_junction()
+                    if sub.is_symlink() or is_junc:
+                        errors.append(f"SYMLINK_OR_JUNCTION_FORBIDDEN:{sub.relative_to(root_dir).as_posix()}")
+                        continue
+                    if not is_single_blk and dp == root_dir:
+                        warnings.append(f"UNEXPECTED_SUBDIR:{dn}")
+                    safe_dirs.append(dn)
+                dirnames[:] = safe_dirs
+                for fn in sorted(filenames):
+                    fp = dp / fn
+                    if fp.is_symlink():
+                        errors.append(f"SYMLINK_FORBIDDEN:{fp.relative_to(root_dir).as_posix()}")
+                        continue
+                    rel_p = fp.relative_to(root_dir).as_posix()
+                    _register(rel_p, str(fp), fp.stat().st_size)
 
-    referenced_targets = set()
-    blk_summaries = []
-    for bfn in blk_files:
-        bp = os.path.join(skin_dir, bfn)
-        txt = open(bp, "r", encoding="utf-8-sig", errors="ignore").read()
-        if not re.search(r'name:t\s*=\s*"user"', txt):
-            errors.append(f"BLK_MISSING_USER_HEADER:{bfn}")
-        blocks = re.findall(r'(replace_tex|set_tex)\s*\{([^}]*)\}', txt, flags=re.IGNORECASE | re.DOTALL)
-        seen_from = {}
-        entry_count = 0
-        for btype, body in blocks:
-            m_from = re.search(r'from:t\s*=\s*"([^"]+)"', body)
-            m_to = re.search(r'to:t\s*=\s*"([^"]+)"', body)
-            if not (m_from and m_to):
-                errors.append(f"BLK_MALFORMED_BLOCK:{bfn}")
-                continue
-            entry_count += 1
-            frm = m_from.group(1)
-            to_fn = m_to.group(1)
-            k = (btype.lower(), frm.lower())
-            if k in seen_from:
-                if seen_from[k] != to_fn:
-                    errors.append(f"BLK_CONFLICTING_DUPLICATE_FROM:{bfn}:{frm}")
+        # Hygiene check on non-game stray files
+        for rel_p in sorted(entries.keys()):
+            ext = os.path.splitext(rel_p)[1].lower()
+            if ext in disallowed_ext and not is_single_blk:
+                errors.append(f"STRAY_NON_GAME_FILE:{rel_p}")
+
+        blk_files = sorted(
+            k for k in entries.keys()
+            if k.lower().endswith(".blk") and (not is_single_blk or k == src_path.name)
+        )
+        if not blk_files:
+            errors.append("NO_BLK_FILE_FOUND")
+        if unit_id:
+            want_blk = f"{unit_id.lower()}.blk"
+            if not any(os.path.basename(k).lower() == want_blk for k in blk_files):
+                errors.append(f"MISSING_EXPECTED_UNIT_BLK:{unit_id}.blk")
+
+        referenced_targets = set()
+        target_roles = {}  # actual_rel -> set of ("set_tex" | "normal" | "color")
+        target_from_keys = {}  # actual_rel -> set of stripped from keys
+        blk_summaries = []
+
+        for bfn in blk_files:
+            parts = bfn.split("/")
+            max_depth = 2 if is_zip else 1
+            if len(parts) > max_depth:
+                warnings.append(f"DEEP_BLK_NESTING:{bfn}")
+
+            raw_bytes, _ = _read_bytes(bfn, limit=4 * 1024 * 1024)
+            try:
+                raw_txt = raw_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                raw_txt = raw_bytes.decode("gb18030", errors="replace")
+                warnings.append(f"BLK_NON_UTF8_FALLBACK:{bfn}")
+
+            clean_txt = _strip_blk_comments(raw_txt)
+            if clean_txt.count("{") != clean_txt.count("}") or (clean_txt.count('"') % 2) != 0:
+                errors.append(f"BLK_UNBALANCED_SYNTAX:{bfn}")
+            if not re.search(r'\bname\s*:\s*t\s*=\s*["\']user["\']', clean_txt):
+                errors.append(f"BLK_MISSING_USER_HEADER:{bfn}")
+
+            blocks = re.findall(r'\b(replace_tex|set_tex)\s*\{([^{}]*)\}', clean_txt, flags=re.IGNORECASE | re.DOTALL)
+            seen_from = {}
+            entry_count = 0
+            blk_parent = "/".join(parts[:-1])
+
+            for btype, body in blocks:
+                kv = re.findall(r'\b(from|to|param)\s*:\s*t\s*=\s*["\']([^"\'\r\n]+)["\']', body, flags=re.IGNORECASE)
+                fields = {k.lower(): v.strip() for k, v in kv}
+                if "from" not in fields or "to" not in fields or len(fields) != len(kv):
+                    errors.append(f"BLK_MALFORMED_BLOCK:{bfn}")
+                    continue
+                entry_count += 1
+                btype_l = btype.lower()
+                frm = fields["from"]
+                to_raw = fields["to"]
+                if btype_l == "set_tex":
+                    if "param" not in fields:
+                        errors.append(f"BLK_SET_TEX_MISSING_PARAM:{bfn}:{frm}")
+                    elif fields["param"] != "camo_skin_tex":
+                        warnings.append(f"BLK_UNUSUAL_SET_TEX_PARAM:{bfn}:{frm}:{fields['param']}")
+
+                k_dup = (btype_l, frm.lower())
+                if k_dup in seen_from:
+                    if seen_from[k_dup] != to_raw:
+                        errors.append(f"BLK_CONFLICTING_DUPLICATE_FROM:{bfn}:{frm}")
+                    else:
+                        warnings.append(f"BLK_DUPLICATE_ENTRY:{bfn}:{frm}")
                 else:
-                    warnings.append(f"BLK_DUPLICATE_ENTRY:{bfn}:{frm}")
-            else:
-                seen_from[k] = to_fn
+                    seen_from[k_dup] = to_raw
 
-            if to_fn in files_exact:
-                referenced_targets.add(to_fn)
-            elif to_fn.lower() in files_lower:
-                actual_fn = files_lower[to_fn.lower()]
-                if strict_case:
-                    errors.append(f"CASE_MISMATCH_TARGET:{bfn}:{to_fn}!={actual_fn}")
+                # Optional profile wildcard verification
+                frm_stem = frm.rstrip("*")
+                if material_keys:
+                    if frm_stem not in material_keys:
+                        hits = fnmatch.filter(sorted(material_keys), frm)
+                        if not hits:
+                            warnings.append(f"FROM_PATTERN_UNMATCHED:{bfn}:{frm}")
+                        elif len(hits) > 1:
+                            warnings.append(f"FROM_WILDCARD_MULTI_HIT:{bfn}:{frm}:hits={len(hits)}")
+
+                try:
+                    to_rel = _norm_rel_posix(f"{blk_parent}/{to_raw}" if blk_parent else to_raw)
+                except ValueError as e:
+                    errors.append(f"BLK_BAD_TO_PATH:{bfn}:{e}")
+                    continue
+
+                actual = None
+                if to_rel in entries:
+                    actual = to_rel
+                elif to_rel.lower() in folded:
+                    actual = folded[to_rel.lower()]
+                    if strict_case:
+                        errors.append(f"CASE_MISMATCH_TARGET:{bfn}:{to_rel}!={actual}")
+                    else:
+                        warnings.append(f"CASE_MISMATCH_TARGET:{bfn}:{to_rel}!={actual}")
                 else:
-                    warnings.append(f"CASE_MISMATCH_TARGET:{bfn}:{to_fn}!={actual_fn}")
-                referenced_targets.add(actual_fn)
-            else:
-                errors.append(f"MISSING_TARGET_TEXTURE:{bfn}:{to_fn}")
+                    errors.append(f"MISSING_TARGET_TEXTURE:{bfn}:{to_raw}")
+                    continue
 
-        if entry_count == 0:
-            errors.append(f"BLK_ZERO_ENTRIES:{bfn}")
-        blk_summaries.append({"file": bfn, "entries": entry_count})
+                referenced_targets.add(actual)
+                roles = target_roles.setdefault(actual, set())
+                if btype_l == "set_tex":
+                    roles.add("set_tex")
+                if frm_stem.lower().endswith("_n"):
+                    roles.add("normal")
+                target_from_keys.setdefault(actual, set()).add(frm_stem)
 
-    dds_present = sorted(fn for fn in files_exact if fn.lower().endswith(".dds"))
-    dds_reports = []
-    for dfn in dds_present:
-        info = inspect_dds_header(os.path.join(skin_dir, dfn))
-        dds_reports.append(info)
-        if not info["ok"]:
+            if entry_count == 0:
+                errors.append(f"BLK_ZERO_ENTRIES:{bfn}")
+            blk_summaries.append({"file": bfn, "entries": entry_count})
+
+        # Validate all DDS and TGA textures
+        dds_present = sorted(k for k in entries.keys() if k.lower().endswith(".dds"))
+        tga_present = sorted(k for k in entries.keys() if k.lower().endswith(".tga"))
+        dds_reports = []
+        tga_reports = []
+
+        for dfn in dds_present:
+            hdr, fsize = _read_bytes(dfn, limit=148)
+            info = _inspect_dds_bytes(hdr, fsize, dfn)
+            dds_reports.append(info)
             for iss in info["issues"]:
                 errors.append(f"DDS_INVALID:{dfn}:{iss}")
-        if dfn not in referenced_targets:
-            warnings.append(f"UNREFERENCED_ORPHAN_DDS:{dfn}")
+            for wmsg in info.get("warnings", []):
+                warnings.append(f"DDS_WARN:{dfn}:{wmsg}")
+            if dfn not in referenced_targets and not is_single_blk:
+                warnings.append(f"UNREFERENCED_ORPHAN_DDS:{dfn}")
+            roles = target_roles.get(dfn, set())
+            if ("set_tex" in roles or "normal" in roles) and not info.get("alpha_capable"):
+                warnings.append(f"MISSING_ALPHA_CAPABILITY:{dfn}:{info['format']}")
+            if size_hints and info["width"] and info["height"]:
+                for fk in target_from_keys.get(dfn, ()):
+                    if fk in size_hints:
+                        rw, rh = size_hints[fk]
+                        if info["width"] * rh != info["height"] * rw:
+                            warnings.append(f"ASPECT_RATIO_MISMATCH:{dfn}:{info['width']}x{info['height']}!=ref({rw}x{rh})")
 
-    manifest = {}
-    for fn in sorted(files_exact):
-        if fn.lower().endswith((".blk", ".dds", ".tga")):
-            fp = os.path.join(skin_dir, fn)
-            manifest[fn] = {
-                "size_bytes": os.path.getsize(fp),
-                "sha256": sha256_file(fp),
-            }
+        for tfn in tga_present:
+            hdr, fsize = _read_bytes(tfn, limit=32)
+            info = _inspect_tga_bytes(hdr, fsize, tfn)
+            tga_reports.append(info)
+            for iss in info["issues"]:
+                errors.append(f"TGA_INVALID:{tfn}:{iss}")
+            for wmsg in info.get("warnings", []):
+                warnings.append(f"TGA_WARN:{tfn}:{wmsg}")
+            if tfn not in referenced_targets and not is_single_blk:
+                warnings.append(f"UNREFERENCED_ORPHAN_TGA:{tfn}")
+            roles = target_roles.get(tfn, set())
+            if ("set_tex" in roles or "normal" in roles) and not info.get("alpha_capable"):
+                warnings.append(f"MISSING_ALPHA_CAPABILITY:{tfn}:{info['format']}")
+            if size_hints and info["width"] and info["height"]:
+                for fk in target_from_keys.get(tfn, ()):
+                    if fk in size_hints:
+                        rw, rh = size_hints[fk]
+                        if info["width"] * rh != info["height"] * rw:
+                            warnings.append(f"ASPECT_RATIO_MISMATCH:{tfn}:{info['width']}x{info['height']}!=ref({rw}x{rh})")
+
+        # Compute SHA-256 manifest for game files
+        manifest = {}
+        for rel_p in sorted(entries.keys()):
+            if rel_p.lower().endswith((".blk", ".dds", ".tga")):
+                handle, fsize = entries[rel_p]
+                if zf is not None:
+                    h_sha = hashlib.sha256()
+                    with zf.open(handle, "r") as fh:
+                        for chunk in iter(lambda: fh.read(1 << 20), b""):
+                            h_sha.update(chunk)
+                    digest = h_sha.hexdigest()
+                else:
+                    digest = sha256_file(handle)
+                manifest[rel_p] = {"size_bytes": fsize, "sha256": digest}
+    finally:
+        if zf is not None:
+            zf.close()
 
     return {
         "verdict": "pass" if len(errors) == 0 else "fail",
         "skin_dir": str(skin_dir),
+        "source_type": source_type,
         "blk_count": len(blk_files),
         "dds_count": len(dds_present),
+        "tga_count": len(tga_present),
         "errors": errors,
         "warnings": warnings,
         "blks": blk_summaries,
         "dds_files": dds_reports,
+        "tga_files": tga_reports,
         "sha256_manifest": manifest,
     }
 
@@ -2463,7 +2817,9 @@ def _cli():
     ap = argparse.ArgumentParser(description="Inspect built-in War Thunder livery styles, PBR presets, and verify/pack skins.")
     ap.add_argument("--list-styles", action="store_true", help="List all 8 livery styles and 12 PBR presets")
     ap.add_argument("--parse-blk", default=None, help="Parse a War Thunder template .blk file and print detected texture slots")
-    ap.add_argument("--verify-skin", default=None, help="Static pre-deploy verification of a UserSkins/<skin> directory (.blk + DX9 DDS + hygiene)")
+    ap.add_argument("--verify-skin", default=None, help="Static pre-deploy verification of a UserSkins/<skin> directory, single .blk, or .zip (.blk + DX9 DDS/TGA + hygiene)")
+    ap.add_argument("--unit", default=None, help="Optional expected unit_id (without .blk) for --verify-skin")
+    ap.add_argument("--profile", default=None, help="Optional vehicle_profile.json for wildcard & aspect-ratio checks in --verify-skin")
     ap.add_argument("--pack-wtlive", default=None, help="Pack a verified UserSkins/<skin> directory into a clean WT Live release .zip")
     ap.add_argument("--zip-out", default=None, help="Output .zip path for --pack-wtlive")
     ap.add_argument("--check-family", default=None, help="Classify sibling family variants for a unit_id (direct_compatible / addon_slot_gap / uv_incompatible)")
@@ -2480,7 +2836,9 @@ def _cli():
         return
 
     if args.verify_skin:
-        res = verify_skin_delivery(args.verify_skin, strict_case=True)
+        res = verify_skin_delivery(
+            args.verify_skin, strict_case=True, unit_id=args.unit, profile_path=args.profile,
+        )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         if res["verdict"] != "pass":
             raise SystemExit(1)

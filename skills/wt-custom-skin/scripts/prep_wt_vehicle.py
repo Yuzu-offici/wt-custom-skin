@@ -167,22 +167,35 @@ def _run_outer(args):
     if res.returncode != 0:
         raise SystemExit(f"ERROR: Blender inner stage exited with code {res.returncode}")
     elapsed = round(time.time() - t0, 2)
+    lookup_info = None
+    if getattr(args, "build_lookup_cache", False):
+        import wt_uv_lookup
+        lk_dir = str(unit_dir / "lookup_cache")
+        lookup_info = wt_uv_lookup.build_lookup_cache(
+            str(gltf_path), lk_dir, blender_exe=env["blender_exe"],
+        )
+
     if args.brief:
         prof = json.loads(profile_json.read_text(encoding="utf-8-sig"))
         sz_summary = {
             zn: {"target": zi["target"], "area_m2": zi["valid_area_m2"], "r_max": zi["safe_circle"]["max_radius"]}
             for zn, zi in (prof.get("safe_zones") or {}).items()
         }
-        print(json.dumps({
+        out_obj = {
             "ok": True, "step": "prep", "unit_id": unit_id, "vehicle_type": args.vehicle_type,
             "elapsed_s": elapsed, "gpu": prof.get("gpu_backend"),
             "wheels": len(prof.get("detected_wheels") or []),
             "safe_zones": sz_summary,
             "profile": str(profile_json),
             "log": str(prep_log),
-        }, ensure_ascii=False))
+        }
+        if lookup_info:
+            out_obj["lookup_cache"] = lookup_info["out_dir"]
+        print(json.dumps(out_obj, ensure_ascii=False))
     else:
         print(f"PREP_COMPLETE ({elapsed}s) :: profile={profile_json}")
+        if lookup_info:
+            print(f"LOOKUP_CACHE :: {lookup_info['out_dir']} ({lookup_info['elapsed_sec']}s)")
 
 
 def _run_blender_inner(args):
@@ -520,11 +533,22 @@ def _run_blender_inner(args):
         bpy.context.collection.objects.link(dup_obj)
         bm2 = bmesh.new()
         bm2.from_mesh(dup_mesh)
+        uv_lay2 = bm2.loops.layers.uv.active
         to_del = []
         for f in bm2.faces:
             if f.material_index not in mat_set:
                 to_del.append(f)
                 continue
+            # Filter degenerate full-UV dummy/sensor quads (e.g. 0.0001m^2 pitot/light cards with UV [0..1]x[0..1]
+            # that otherwise splash across 100% of the 4K canvas during Cycles baking!)
+            if uv_lay2 is not None and len(f.loops) >= 3:
+                us = [l[uv_lay2].uv.x for l in f.loops]
+                vs = [l[uv_lay2].uv.y for l in f.loops]
+                du_uv = max(us) - min(us)
+                dv_uv = max(vs) - min(vs)
+                if (du_uv > 0.45 and dv_uv > 0.45) or (du_uv * dv_uv > 0.16 and f.calc_area() < 0.25):
+                    to_del.append(f)
+                    continue
             if pred is not None:
                 c = mw @ f.calc_center_median()
                 n = (m3 @ f.normal).normalized()
@@ -1106,8 +1130,6 @@ def _run_blender_inner(args):
                         ground_zone_masks[zname] = str(zp)
 
         safe_zones = _compute_safe_zones(uv_conflict_lookup)
-    else:
-        safe_zones = {}
 
         if not args.skip_ao:
             ao_path = out_dir / "body_3d_ao.png"
@@ -1126,6 +1148,8 @@ def _run_blender_inner(args):
                 p_mech = out_dir / "air_mech_protect.png"
                 Image.fromarray(np.clip(mech * 255.0, 0, 255).astype(np.uint8), 'L').save(str(p_mech))
                 air_zone_masks["air_mech_protect"] = str(p_mech)
+    else:
+        safe_zones = {}
 
     def _aspect_bake_size(slots_list, max_w=4096):
         """Auto-match native texture aspect ratio (1:1 -> 4096x4096 for M1A2 turrets/addons, 2:1 -> 4096x2048 for T-80/Freccia)."""
@@ -1226,6 +1250,7 @@ def main():
     ap.add_argument("--skip-unpack", action="store_true")
     ap.add_argument("--skip-ao", action="store_true")
     ap.add_argument("--ao-samples", type=int, default=24)
+    ap.add_argument("--build-lookup-cache", action="store_true", help="Also bake 4-view pixel<->UV/3D lookup cache for sub-second pick/proof")
     ap.add_argument("--brief", action="store_true", help="Compact JSON receipt mode (redirects verbose Blender/wt-unpack logs to _logs/)")
     ap.add_argument("--gltf", default=None)
     ap.add_argument("--out-dir", default=None)

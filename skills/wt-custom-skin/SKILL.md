@@ -51,7 +51,11 @@ python ./scripts/wt_env.py --doctor
 
 ## Step 1: Confirm Target Vehicle & Design Style/Palette (Image-Driven or Menu Pick)
 
-1. Identify the **exact War Thunder unit ID** (distinguish variants such as `it_freccia` vs `it_freccia_hitfist_ows`) and its internal `"model"` name inside `tankmodels/<unit_id>.blk` or `flightmodels/<unit_id>.blk`.
+1. Identify the **exact War Thunder unit ID** & top-level DynModel name directly from the local client's `lang.vromfs.bin` + `char.vromfs.bin` + `aces.vromfs.bin` via [wt_unit_lookup.py](./scripts/wt_unit_lookup.py) (resolves Chinese/English display names across ground, air, heli, and naval units with cached sub-50ms lookups, eliminating variant guesswork like `"苏-39"` -> `su_25tm`):
+   ```powershell
+   python ./scripts/wt_unit_lookup.py resolve "苏-39"
+   python ./scripts/wt_unit_lookup.py find "T-80UD" --type ground
+   ```
 2. **Mode A — Player Provides 1–6 Reference Images (Image-Driven Auto Design + Palette Anchoring)**:
    - Run [analyze_ref_style.py](./scripts/analyze_ref_style.py) or [make_concept_board.py](./scripts/make_concept_board.py) with `--style auto --pbr-preset auto` (pass `--palette-anchor 1` / `--decal-only img2.jpg` / `--ref-labels "车体左面" "车尾引擎盖"` when multiple images or zone assignments are given):
      ```powershell
@@ -71,9 +75,9 @@ python ./scripts/wt_env.py --doctor
 Run [prep_wt_vehicle.py](./scripts/prep_wt_vehicle.py) to unpack LOD 0 glTF + raw textures (supports `--grp` and nation-prefix fallback), auto-parse `UserSkins/template_<unit>/<unit>.blk` if present, group **all** material slots, render a vehicle-type-specific 4-view reference sheet, compute **exact multi-part UV conflict masks** (`body_uv_conflict.png` / `turret_uv_conflict.png` catching mirrored AND same-side shared/repeated UV islands), run **BVHTree raycast geometry solving (`safe_zones`)** to calculate exact unoccluded flat `safe_rect` and maximum inscribed `safe_circle` (`center_u, center_v, max_radius`) for every ground & air zone (`engine_deck`, `turret_top`, `ufp`, `left_side`, `right_side`, `rear_hull`, `turret_left/right/rear`, `top_planform`, `top_wing_left/right`, `bottom_belly`, `tail_left/right`, `fuselage_left/right`), auto-cluster wheel axles, pre-bake 4K/2K Cycles GPU 3D AO & edge bevels, and emit `vehicle_profile.json`:
 ```powershell
 python ./scripts/prep_wt_vehicle.py --unit <unit_id> --model <model_name> --vehicle-type ground
-python ./scripts/prep_wt_vehicle.py --unit <unit_id> --model <model_name> --vehicle-type air [--template-dir <UserSkins/template_unit>] [--grp <path_to_grp>]
+python ./scripts/prep_wt_vehicle.py --unit <unit_id> --model <model_name> --vehicle-type air [--template-dir <UserSkins/template_unit>] [--grp <path_to_grp>] [--build-lookup-cache]
 ```
-*(Add `--skip-unpack` or `--skip-ao` for fast re-runs.)*
+*(Add `--skip-unpack` or `--skip-ao` for fast re-runs. Add `--build-lookup-cache` — or run [wt_uv_lookup.py](./scripts/wt_uv_lookup.py) directly on any unpacked `.gltf` — to bake a 4-view pixel↔UV/3D lookup cache for instant reverse picking of 3D `center`/`proj_dir` coords via `pick` and sub-second pure-NumPy RGB texture proofing via `proof --auto-dir` without launching Blender.)*
 
 ## Step 3 & Step 4: Declarative `skin_spec.json` + Unified Cycles GPU 3D Baker (DO NOT Hand-Code Blender Shaders)
 
@@ -125,7 +129,7 @@ This automatically:
 1. Reconstructs multi-zone `_n.dds` from unpacked `*_n_normal.png` via `build_normal_dds_from_preset()` (with physical weathering/panel-variation roughness coupling and pre-mipmap `preserve_native_regions` restoration).
 2. Coordinates ground accessories + national camo-tile fallback (while skipping `net_*` / `optic_glass*` cutouts) OR aircraft pylons/drop-tanks + `clean_air_detail=True` + optional theme `jet_flame_diamonds.dds`.
 3. With `--family-blks`, classifies sibling family variants via `classify_family_variant_compatibility()` into `direct_compatible`, `addon_slot_gap` (auto-generating matching theme textures for variant-only slots such as `t_80ud_478be_c*` or `m1a2_sep_c*`), and `uv_incompatible` (safely skipped to prevent cross-topology UV smearing).
-4. Exports ONLY clean 128-byte classic DX9 `A8R8G8B8` mipmapped `.dds` and `.blk` files into `UserSkins/<skin_name>/` (with automatic stray-PNG guard), runs **static pre-deploy verification (`verify_skin_delivery()`)** checking `.blk` targets, exact filename case, 128B DX9 headers (rejecting `DX10`), power-of-2 dimensions, and mipmap byte completeness, and writes a SHA-256 `delivery_receipt.json` to workspace `final_dir` (never polluting `UserSkins`).
+4. Exports ONLY clean 128-byte classic DX9 `A8R8G8B8` mipmapped `.dds` and `.blk` files into `UserSkins/<skin_name>/` (with automatic stray-PNG guard), runs **static pre-deploy verification (`verify_skin_delivery()`, also supporting single `.blk` and zero-extract `.zip` inspection with `--unit` & `--profile`)** checking symlink/path-traversal hygiene, `.blk` comment stripping & syntax, exact filename case, 128B DX9 DDS / TGA headers (rejecting `DX10`), Alpha capability on `set_tex`/`_n`, wildcard & aspect-ratio hints, and mipmap byte completeness, and writes a SHA-256 `delivery_receipt.json` to workspace `final_dir` (never polluting `UserSkins`).
 5. When `--pack-wtlive` is passed, packages the verified skin folder + bilingual `README.txt` into `<work_dir>/releases/<skin_name>_wtlive.zip`.
 6. Remind the user to select the skin in War Thunder's hangar and press `Alt + F9` to hot-reload (and that any future tweaks only need editing `skin_spec.json`).
 

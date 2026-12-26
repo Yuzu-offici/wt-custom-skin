@@ -1,8 +1,8 @@
 {
   "name": "wt-custom-skin",
   "displayName": "War Thunder 3D Custom Skin",
-  "version": "1.7.1",
-  "description": "End-to-end 3D precision pipeline for War Thunder ground and air UserSkins with declarative skin_spec.json & ordnance_spec.json, SHA-256 incremental bake caching, native vector text/marks & mirror pairing, 3-tier Surface Auto-QC, static DX9/BLK delivery verifier & WT Live packager, offline 3D/2D studio workbench, 8 livery styles x 12 calibrated PBR presets, and classic DX9 mipmapped A8R8G8B8 export.",
+  "version": "1.7.2",
+  "description": "End-to-end 3D precision pipeline for War Thunder ground and air UserSkins with bilingual client unit lookup, 4-view pixel<->UV/3D lookup cache & sub-second RGB proof, declarative skin_spec.json & ordnance_spec.json, SHA-256 incremental bake caching, native vector text/marks & mirror pairing, 3-tier Surface Auto-QC, directory/BLK/ZIP static DX9+TGA verifier & WT Live packager, offline 3D/2D studio workbench, 8 livery styles x 12 calibrated PBR presets, and classic DX9 mipmapped A8R8G8B8 export.",
   "author": "Yuzu-offici",
   "repository": "https://github.com/Yuzu-offici/wt-custom-skin",
   "homepage": "https://github.com/Yuzu-offici/wt-custom-skin",
