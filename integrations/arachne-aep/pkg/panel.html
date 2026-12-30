@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; }
+  body { font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #e2e8f0; background: #1e2228; margin: 12px; }
+  h3 { margin: 0 0 8px; font-size: 14px; color: #9ee42e; letter-spacing: .3px; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 10px; border-bottom: 1px solid #333a44; padding-bottom: 8px; }
+  .tab { background: #2a3038; color: #cbd5e1; border: 0; border-radius: 4px; padding: 5px 10px; cursor: pointer; }
+  .tab.active { background: #9ee42e; color: #111612; font-weight: 700; }
+  .pane { display: none; }
+  .pane.active { display: block; }
+  label { display: flex; gap: 8px; align-items: center; margin: 7px 0; }
+  label span { min-width: 72px; color: #94a3b8; }
+  select, input[type="text"] { flex: 1; background: #2c333d; color: #f8fafc; border: 1px solid #3f4856; border-radius: 4px; padding: 5px 8px; }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  button.act { background: #374151; color: #f8fafc; border: 0; border-radius: 4px; padding: 6px 12px; cursor: pointer; }
+  button.primary { background: #9ee42e; color: #101610; font-weight: 700; }
+  button:disabled { opacity: .42; cursor: not-allowed; }
+  pre { background: #14181d; border: 1px solid #2b333e; border-radius: 4px; padding: 8px; margin-top: 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; font-size: 12px; color: #d6e2ec; }
+</style>
+<h3>wt-custom-skin · 战雷 3D 痛涂引擎</h3>
+<div class="tabs">
+  <button class="tab active" data-tab="pbr">PBR 漆面</button>
+  <button class="tab" data-tab="unit">载具检索</button>
+  <button class="tab" data-tab="qc">盲区/伪缝</button>
+  <button class="tab" data-tab="ord">3D 挂弹</button>
+  <button class="tab" data-tab="verify">涂装全检</button>
+</div>
+
+<div id="pane-pbr" class="pane active">
+  <label><span>材质槽</span><select id="slot"></select></label>
+  <label><span>PBR 预设</span>
+    <select id="preset">
+      <option value="air_itasha_silk">air_itasha_silk · 空战丝缎痛机</option>
+      <option value="gloss_porcelain">gloss_porcelain · 高光冰瓷清漆</option>
+      <option value="candy_clearcoat">candy_clearcoat · 糖果珠光清漆</option>
+      <option value="gloss_metallic">gloss_metallic · 金属电镀光泽</option>
+      <option value="ceramic_pastel">ceramic_pastel · 柔光陶瓷粉彩</option>
+      <option value="air_stealth_ram">air_stealth_ram · 五代隐身吸波</option>
+      <option value="anodized_titanium">anodized_titanium · 阳极钛金机甲</option>
+      <option value="bare_aluminum">bare_aluminum · 拉丝原铝蒙皮</option>
+      <option value="tactical_satin">tactical_satin · 战术半哑缎面</option>
+      <option value="carbon_stealth">carbon_stealth · 暗影碳纤战术</option>
+      <option value="weathered_matte">weathered_matte · 史实写实哑光</option>
+      <option value="desert_dusty">desert_dusty · 沙尘干燥哑光</option>
+    </select>
+  </label>
+  <label><span>漆面档位</span>
+    <select id="tier">
+      <option value="brand_new">纯新（极低粗糙度）</option>
+      <option value="fresh_paint" selected>新漆（保留结构纹理）</option>
+      <option value="light_wear">轻微使用感</option>
+      <option value="native_weathered">保留原版做旧</option>
+    </select>
+  </label>
+  <label><span>区域曲线</span>
+    <select id="zone">
+      <option value="base" selected>base · 主底漆</option>
+      <option value="art">art · 角色立绘区（低金属）</option>
+      <option value="trim">trim · 装饰拉花</option>
+      <option value="metal">metal · 金属件/喷口</option>
+      <option value="rubber">rubber · 橡胶/轮胎</option>
+    </select>
+  </label>
+  <label><span>图层过滤</span><input id="lfilter" type="text" placeholder="可选：按名称关键字过滤填充层"></label>
+  <div class="row">
+    <button class="act" id="btn-pbr-prev">预览变化</button>
+    <button class="act primary" id="btn-pbr-apply" disabled>应用（支持撤销）</button>
+  </div>
+</div>
+
+<div id="pane-unit" class="pane">
+  <label><span>载具名称</span><input id="uquery" type="text" placeholder="苏-39 / 96B / T-80UD / 大和"></label>
+  <label><span>类型过滤</span>
+    <select id="utype">
+      <option value="all" selected>全部</option>
+      <option value="ground">陆战</option>
+      <option value="air">空战</option>
+      <option value="heli">直升机</option>
+      <option value="ship">舰艇</option>
+    </select>
+  </label>
+  <div class="row"><button class="act primary" id="btn-unit">检索客户端单位</button></div>
+</div>
+
+<div id="pane-qc" class="pane">
+  <label><span>Profile</span><input id="bprof" type="text" placeholder="vehicle_profile.json 绝对路径"></label>
+  <label><span>设计视图</span><input id="bviews" type="text" placeholder="留空自动（空战 top,left / 陆战 top,left,rear）"></label>
+  <div class="row"><button class="act primary" id="btn-blindspot">四级盲区与显著性审计</button></div>
+  <hr style="border:0;border-top:1px solid #333a44;margin:10px 0;">
+  <label><span>QC/目录</span><input id="sqc" type="text" placeholder="qc_report.json 或 final_png 目录路径"></label>
+  <label><span>Spec</span><input id="sspec" type="text" placeholder="可选：skin_spec.json 路径"></label>
+  <div class="row"><button class="act" id="btn-seam">伪接缝与设计边界诊断</button></div>
+</div>
+
+<div id="pane-ord" class="pane">
+  <label><span>战机 ID</span><input id="ounit" type="text" placeholder="例如 j_16 / su_25tm"></label>
+  <label><span>执行模式</span>
+    <select id="omode">
+      <option value="discover" selected>discover · 速查挂弹槽位</option>
+      <option value="init-spec">init-spec · 解包并生成配置</option>
+      <option value="preview">preview · 烘焙 3D 展示预览</option>
+      <option value="deploy">deploy · 导出 DX9 并合并 BLK</option>
+    </select>
+  </label>
+  <label><span>挂弹过滤</span><input id="oflt" type="text" placeholder="可选：pl_12a,pl_8,ld_10"></label>
+  <label><span>配置路径</span><input id="ospec" type="text" placeholder="ordnance_spec.json 路径"></label>
+  <label><span>目标目录</span><input id="oskin" type="text" placeholder="deploy 时填 UserSkins 目录"></label>
+  <div class="row"><button class="act primary" id="btn-ord">运行 3D 挂弹引擎</button></div>
+</div>
+
+<div id="pane-verify" class="pane">
+  <label><span>涂装路径</span><input id="vpath" type="text" placeholder="UserSkins 目录 / .blk / .zip 绝对路径"></label>
+  <label><span>单位 ID</span><input id="vunit" type="text" placeholder="可选，如 su_25tm"></label>
+  <label><span>对账副本</span><input id="vcmp" type="text" placeholder="可选：工程旁同名副本目录"></label>
+  <div class="row"><button class="act primary" id="btn-verify">执行静态全检</button></div>
+</div>
+
+<pre id="out">等待连接工作台...</pre>
+<script>
+const $ = id => document.getElementById(id);
+let port = null, revision = 0;
+
+for (const btn of document.querySelectorAll('.tab')) {
+  btn.onclick = () => {
+    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    $('pane-' + btn.dataset.tab).classList.add('active');
+  };
+}
+
+function send(command, args, preview) {
+  if (!port) return;
+  $('out').textContent = '执行中: ' + command + ' ...';
+  port.postMessage({ command, args, preview, revision });
+}
+
+addEventListener('message', ev => {
+  if (port || ev.source !== parent || !ev.ports[0]) return;
+  port = ev.ports[0];
+  port.onmessage = ({ data: r }) => {
+    if (r.error) { $('out').textContent = '错误: ' + r.error; return; }
+    if (typeof r.revision === 'number') revision = r.revision;
+    if (r.data && Array.isArray(r.data.slots)) {
+      $('slot').replaceChildren();
+      for (const s of r.data.slots) $('slot').add(new Option(s.name, s.name));
+      $('out').textContent = '已连接工程（修订 r' + revision + '，材质槽 ' + r.data.slots.length + ' 个）';
+      return;
+    }
+    const text = (r.data && r.data.summary) ? r.data.summary : JSON.stringify(r.data || r, null, 2);
+    const status = r.committed ? '[已应用 · 可 Ctrl+Z 撤销]\n' : (r.preview ? '[预览完成]\n' : '');
+    $('out').textContent = status + text;
+    if (r.changes && r.preview) $('btn-pbr-apply').disabled = false;
+    if (r.committed) $('btn-pbr-apply').disabled = true;
+  };
+  send('inspect', {}, true);
+});
+
+$('btn-pbr-prev').onclick = () => send('pbr-preset', {
+  slot: $('slot').value, preset: $('preset').value,
+  'finish-tier': $('tier').value, zone: $('zone').value,
+  'layer-filter': $('lfilter').value
+}, true);
+$('btn-pbr-apply').onclick = () => send('pbr-preset', {
+  slot: $('slot').value, preset: $('preset').value,
+  'finish-tier': $('tier').value, zone: $('zone').value,
+  'layer-filter': $('lfilter').value
+}, false);
+['slot','preset','tier','zone','lfilter'].forEach(id => {
+  $(id).oninput = () => { $('btn-pbr-apply').disabled = true; };
+});
+$('btn-unit').onclick = () => send('lookup-unit', { query: $('uquery').value, 'vehicle-type': $('utype').value }, true);
+$('btn-blindspot').onclick = () => send('blindspot-audit', { 'profile-path': $('bprof').value, views: $('bviews').value, res: 1024 }, true);
+$('btn-seam').onclick = () => send('seam-audit', { 'qc-or-final': $('sqc').value, 'spec-path': $('sspec').value, rerun: false }, true);
+$('btn-ord').onclick = () => send('ordnance-pack', { 'unit-id': $('ounit').value, mode: $('omode').value, filter: $('oflt').value, 'spec-path': $('ospec').value, 'skin-dir': $('oskin').value }, true);
+$('btn-verify').onclick = () => send('verify-skin', { 'skin-path': $('vpath').value, 'unit-id': $('vunit').value, 'compare-dir': $('vcmp').value }, true);
+</script>
+</html>

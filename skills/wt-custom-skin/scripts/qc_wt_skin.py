@@ -97,6 +97,107 @@ def _detect_text_like_asymmetry(src_c_path, src_m_path):
     return risk, score, round(unmatched_strokes, 3), stroke_pct
 
 
+def classify_seam_samples(p_arr, sampled, design_boundary_mask=None, delta_e_threshold=18.0):
+    """
+    P0-1 (OrthoTex Open Question #2): Separate intentional declarative design boundaries
+    from true artifact UV seams using the declarative design_boundary_mask emitted by compose_wt_skin.py.
+
+    Returns both full-seam stats (backward-compatible) and artifact-only stats + pixel coords.
+    """
+    import numpy as np
+
+    ph, pw = p_arr.shape[:2]
+    n = len(sampled)
+    if n == 0:
+        return {
+            "seam_edges_sampled": 0,
+            "median_delta_e": 0.0,
+            "p90_delta_e": 0.0,
+            "high_contrast_seam_pct": 0.0,
+            "design_boundary_mask_used": bool(design_boundary_mask is not None),
+            "intentional_boundary_seams": 0,
+            "artifact_seams_checked": 0,
+            "artifact_median_delta_e": 0.0,
+            "artifact_p90_delta_e": 0.0,
+            "artifact_high_contrast_count": 0,
+            "artifact_high_contrast_pct": 0.0,
+            "artifact_points_px": [],
+            "intentional_points_px": [],
+        }
+
+    rgb0 = np.empty((n, 3), dtype=np.float32)
+    rgb1 = np.empty((n, 3), dtype=np.float32)
+    pts0 = []
+    pts1 = []
+    is_intentional = np.zeros(n, dtype=bool)
+
+    mh = mw = 0
+    if design_boundary_mask is not None:
+        mh, mw = design_boundary_mask.shape[:2]
+
+    for si, (u0s, v0s, u1s, v1s) in enumerate(sampled):
+        x0 = min(pw - 1, max(0, int(round(u0s * (pw - 1)))))
+        y0 = min(ph - 1, max(0, int(round((1.0 - v0s) * (ph - 1)))))
+        x1 = min(pw - 1, max(0, int(round(u1s * (pw - 1)))))
+        y1 = min(ph - 1, max(0, int(round((1.0 - v1s) * (ph - 1)))))
+        rgb0[si] = p_arr[y0, x0]
+        rgb1[si] = p_arr[y1, x1]
+        pts0.append((x0, y0))
+        pts1.append((x1, y1))
+        if design_boundary_mask is not None and mh > 0 and mw > 0:
+            mx0 = min(mw - 1, max(0, int(round(u0s * (mw - 1)))))
+            my0 = min(mh - 1, max(0, int(round((1.0 - v0s) * (mh - 1)))))
+            mx1 = min(mw - 1, max(0, int(round(u1s * (mw - 1)))))
+            my1 = min(mh - 1, max(0, int(round((1.0 - v1s) * (mh - 1)))))
+            if design_boundary_mask[my0, mx0] > 127 or design_boundary_mask[my1, mx1] > 127:
+                is_intentional[si] = True
+
+    lab0 = _rgb_to_lab_approx(rgb0)
+    lab1 = _rgb_to_lab_approx(rgb1)
+    de = np.linalg.norm(lab0 - lab1, axis=1)
+
+    med_de = round(float(np.median(de)), 1)
+    p90_de = round(float(np.percentile(de, 90)), 1)
+    hi_pct = round(float((de > 22.0).mean() * 100.0), 1)
+
+    art_mask = ~is_intentional
+    art_de = de[art_mask]
+    art_pts = []
+    int_pts = []
+    for si in range(n):
+        if is_intentional[si]:
+            if de[si] > delta_e_threshold:
+                int_pts.append((pts0[si][0], pts0[si][1], round(float(de[si]), 1)))
+        else:
+            if de[si] > delta_e_threshold:
+                art_pts.append((pts0[si][0], pts0[si][1], round(float(de[si]), 1)))
+
+    if art_de.size > 0:
+        art_med = round(float(np.median(art_de)), 1)
+        art_p90 = round(float(np.percentile(art_de, 90)), 1)
+        art_hi_cnt = int((art_de > delta_e_threshold).sum())
+        art_hi_pct = round(float(art_hi_cnt * 100.0 / art_de.size), 1)
+    else:
+        art_med = art_p90 = art_hi_pct = 0.0
+        art_hi_cnt = 0
+
+    return {
+        "seam_edges_sampled": int(n),
+        "median_delta_e": med_de,
+        "p90_delta_e": p90_de,
+        "high_contrast_seam_pct": hi_pct,
+        "design_boundary_mask_used": bool(design_boundary_mask is not None),
+        "intentional_boundary_seams": int(is_intentional.sum()),
+        "artifact_seams_checked": int(art_de.size),
+        "artifact_median_delta_e": art_med,
+        "artifact_p90_delta_e": art_p90,
+        "artifact_high_contrast_count": art_hi_cnt,
+        "artifact_high_contrast_pct": art_hi_pct,
+        "artifact_points_px": art_pts,
+        "intentional_points_px": int_pts,
+    }
+
+
 def _audit_mipmap_readability(final_png_path, decal_iso_paths):
     """
     Simulate War Thunder Mip 3 (1/8 resolution) downsampling to verify far/medium-distance readability
@@ -152,6 +253,108 @@ def _audit_mipmap_readability(final_png_path, decal_iso_paths):
         "mip3_edge_energy": round(part_e_mip, 2),
         "contrast_retention_pct": part_ret,
         "decals": decal_mip,
+    }
+
+
+def compute_triangle_stretch_and_density(p0, p1, p2, uv0, uv1, uv2, tex_w, tex_h):
+    """
+    Pure-math 3D-to-UV Jacobian singular value analysis for a single triangle.
+    Computes exact anisotropic UV stretch ratio (sigma_max / sigma_min),
+    area-mean texel density (px/m), and minimum-direction detail density (min_px_per_m).
+    Returns None for degenerate 3D or UV triangles.
+    """
+    e1 = np.asarray(p1, dtype=np.float64) - np.asarray(p0, dtype=np.float64)
+    e2 = np.asarray(p2, dtype=np.float64) - np.asarray(p0, dtype=np.float64)
+    l1 = float(np.linalg.norm(e1))
+    if l1 < 1e-7:
+        return None
+    bx = e1 / l1
+    x2 = float(np.dot(e2, bx))
+    perp = e2 - x2 * bx
+    y2 = float(np.linalg.norm(perp))
+    area_3d = 0.5 * l1 * y2
+    if y2 < 1e-7 or area_3d < 1e-9:
+        return None
+
+    # Local 2D 3D-tangent basis matrix E_3d = [[l1, x2], [0, y2]]
+    du1 = (float(uv1[0]) - float(uv0[0])) * float(tex_w)
+    dv1 = (float(uv1[1]) - float(uv0[1])) * float(tex_h)
+    du2 = (float(uv2[0]) - float(uv0[0])) * float(tex_w)
+    dv2 = (float(uv2[1]) - float(uv0[1])) * float(tex_h)
+
+    # J = E_uv @ inv(E_3d)
+    j00 = du1 / l1
+    j10 = dv1 / l1
+    j01 = (du2 - j00 * x2) / y2
+    j11 = (dv2 - j10 * x2) / y2
+
+    # Singular values of 2x2 Jacobian J via Gram matrix G = J^T J
+    g00 = j00 * j00 + j10 * j10
+    g11 = j01 * j01 + j11 * j11
+    g01 = j00 * j01 + j10 * j11
+    tr = g00 + g11
+    det = max(0.0, g00 * g11 - g01 * g01)
+    disc = math.sqrt(max(0.0, tr * tr - 4.0 * det))
+    smax = math.sqrt(max(0.0, 0.5 * (tr + disc)))
+    smin = math.sqrt(max(0.0, 0.5 * (tr - disc)))
+    if smax < 1e-5:
+        return None
+    stretch = smax / max(smin, 1e-5)
+    avg_density = math.sqrt(max(0.0, smax * smin))
+    return {
+        "area_3d": area_3d,
+        "stretch": min(stretch, 50.0),
+        "avg_px_per_m": avg_density,
+        "min_px_per_m": smin,
+    }
+
+
+def _audit_uv_stretch_and_density(bm_w, uv_lay, tset, tex_w, tex_h):
+    """Aggregate area-weighted texel density (px/m) and >=1.5x high-stretch triangle ratio."""
+    if uv_lay is None or not tset:
+        return None
+    stretches = []
+    areas = []
+    avg_dens = []
+    min_dens = []
+    high_stretch_tris = 0
+    total_tris = 0
+    for f in bm_w.faces:
+        if f.material_index not in tset or len(f.loops) < 3:
+            continue
+        l0 = f.loops[0]
+        p0 = (l0.vert.co.x, l0.vert.co.y, l0.vert.co.z)
+        uv0 = (l0[uv_lay].uv.x, l0[uv_lay].uv.y)
+        for i in range(1, len(f.loops) - 1):
+            la, lb = f.loops[i], f.loops[i + 1]
+            pa = (la.vert.co.x, la.vert.co.y, la.vert.co.z)
+            pb = (lb.vert.co.x, lb.vert.co.y, lb.vert.co.z)
+            uva = (la[uv_lay].uv.x, la[uv_lay].uv.y)
+            uvb = (lb[uv_lay].uv.x, lb[uv_lay].uv.y)
+            res = compute_triangle_stretch_and_density(p0, pa, pb, uv0, uva, uvb, tex_w, tex_h)
+            if res is None:
+                continue
+            total_tris += 1
+            stretches.append(res["stretch"])
+            areas.append(res["area_3d"])
+            avg_dens.append(res["avg_px_per_m"])
+            min_dens.append(res["min_px_per_m"])
+            if res["stretch"] >= 1.5:
+                high_stretch_tris += 1
+    if total_tris == 0:
+        return None
+    w_arr = np.asarray(areas, dtype=np.float64)
+    w_sum = max(1e-9, float(w_arr.sum()))
+    st_arr = np.asarray(stretches, dtype=np.float64)
+    ad_arr = np.asarray(avg_dens, dtype=np.float64)
+    md_arr = np.asarray(min_dens, dtype=np.float64)
+    return {
+        "triangles_audited": total_tris,
+        "high_stretch_ge_1_5_count": high_stretch_tris,
+        "high_stretch_ge_1_5_pct": round(100.0 * high_stretch_tris / total_tris, 1),
+        "p95_stretch": round(float(np.percentile(st_arr, 95)), 2),
+        "weighted_avg_px_per_m": round(float(np.sum(ad_arr * w_arr) / w_sum), 1),
+        "weighted_min_px_per_m": round(float(np.sum(md_arr * w_arr) / w_sum), 1),
     }
 
 
@@ -341,11 +544,22 @@ def _run_blender_inner(args):
     main_obj = bpy.data.objects.get(prof["mesh_name"]) or next(o for o in bpy.data.objects if o.type == 'MESH')
     mw = main_obj.matrix_world
 
-    # Build world-space triangulated BVHTree over the ENTIRE vehicle (catches ALL occlusions!)
+    # Build world-space triangulated BVHTree over paintable vehicle geometry
+    # Strip non-paintable FX / glass / cutout slots so invisible cards never block QC rays.
+    import re as _re_fx
+    _fx_re = _re_fx.compile(r"(weapon_fire|jet_flame|flame_diamond|optic_glass|canopy_glass|_glass\b|^glass\b|\bnet_|camo_net)", _re_fx.I)
+    _fx_slots = {
+        int(s["slot"]) for s in (prof.get("slots") or [])
+        if _fx_re.search(f"{s.get('prefix', '')} {s.get('mat_name', '')} {s.get('tex', '')}")
+    }
     bm_w = bmesh.new()
     bm_w.from_mesh(main_obj.data)
     bm_w.transform(mw)
     bmesh.ops.triangulate(bm_w, faces=bm_w.faces[:])
+    if _fx_slots:
+        _del_f = [f for f in bm_w.faces if f.material_index in _fx_slots]
+        if _del_f:
+            bmesh.ops.delete(bm_w, geom=_del_f, context='FACES')
     bm_w.faces.ensure_lookup_table()
     bm_w.normal_update()
     uv_lay = bm_w.loops.layers.uv.active
@@ -645,7 +859,15 @@ def _run_blender_inner(args):
                             dr["status"] = "warn"
                             worst_rank = max(worst_rank, 1)
 
-    # 2) UV seam Delta-E & 3) Mip 3 readability on each composed primary part
+    # 2) UV seam Delta-E, 3) Mip 3 readability, 4) UV Stretch/Texel Density,
+    # 5) Fastener/Hinge Relief Overlap, and 6) Shared-Island Conflict Audit
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from wt_skin_toolkit import compute_fastener_relief_map, audit_shared_island_conflicts
+
+    uv_stretch_density = {}
+    fastener_relief_audit = {}
+    shared_island_conflicts = {}
+
     if uv_lay is not None:
         bm_w.edges.ensure_lookup_table()
     for role, pinfo in (manifest.get("parts") or {}).items():
@@ -673,8 +895,71 @@ def _run_blender_inner(args):
                             dr["status"] = "warn"
                             worst_rank = max(worst_rank, 1)
 
-        # 2b. True 3D UV seam color-mismatch check (handles BOTH welded edges AND glTF split-vertex UV seams!)
+        # 2c. 3D-to-UV Texel Density & >=1.5x Stretch Audit
+        with Image.open(part_png) as _im_sz:
+            tw_p, th_p = _im_sz.size
         tset = role_slots.get(role, set())
+        sd_res = _audit_uv_stretch_and_density(bm_w, uv_lay, tset, tw_p, th_p)
+        if sd_res is not None:
+            uv_stretch_density[role] = sd_res
+
+        # 2d. Fastener / Hinge Relief Overlap Audit from native *_n_normal.png
+        norm_p = prof.get("parts", {}).get(role, {}).get("normal_png")
+        if norm_p and os.path.isfile(norm_p) and part_iso_paths:
+            rel_map = compute_fastener_relief_map(norm_p, target_size=(min(1024, tw_p), min(1024, th_p)))
+            if rel_map is not None:
+                rh, rw = rel_map.shape
+                role_rel = {}
+                for did, iso_p in part_iso_paths.items():
+                    if not iso_p.is_file():
+                        continue
+                    m_u8 = np.array(Image.open(iso_p).convert("L").resize((rw, rh), Image.Resampling.NEAREST), dtype=np.uint8)
+                    hit = m_u8 > 64
+                    if int(hit.sum()) < 30:
+                        continue
+                    high_rel_pct = round(100.0 * float((rel_map[hit] > 0.35).mean()), 1)
+                    role_rel[did] = {"fastener_relief_pct": high_rel_pct}
+                    if high_rel_pct >= 28.0:
+                        for dr in decal_results:
+                            if dr["id"] == did and "HIGH_FASTENER_RELIEF_OVERLAP" not in dr["issues"]:
+                                dr["issues"].append("HIGH_FASTENER_RELIEF_OVERLAP")
+                                if dr["status"] == "pass":
+                                    dr["status"] = "warn"
+                                    worst_rank = max(worst_rank, 1)
+                if role_rel:
+                    fastener_relief_audit[role] = role_rel
+
+        # 2e. Shared-Island Conflict Offset Audit (catches competing decals on stacked UVs)
+        conf_p = prof.get("parts", {}).get(role, {}).get("uv_conflict_png")
+        if conf_p and os.path.isfile(conf_p) and part_iso_paths:
+            conf_arr = np.array(Image.open(conf_p).convert("L"), dtype=np.float32) / 255.0
+            ch_c, cw_c = min(1024, conf_arr.shape[0]), min(1024, conf_arr.shape[1])
+            conf_s = np.array(Image.open(conf_p).convert("L").resize((cw_c, ch_c), Image.Resampling.NEAREST), dtype=np.float32) / 255.0
+            raw_masks = {}
+            allow_ids = set()
+            for dm in (manifest.get("decals") or []):
+                if dm.get("target") != role:
+                    continue
+                if dm.get("allow_uv_conflict", False):
+                    allow_ids.add(dm["id"])
+                bm_p = dm.get("baked_m")
+                if bm_p and os.path.isfile(bm_p):
+                    raw_masks[dm["id"]] = np.array(
+                        Image.open(bm_p).convert("L").resize((cw_c, ch_c), Image.Resampling.NEAREST),
+                        dtype=np.float32
+                    ) / 255.0
+            s_confs = audit_shared_island_conflicts(raw_masks, conf_s, allow_conflict_ids=allow_ids)
+            if s_confs:
+                shared_island_conflicts[role] = s_confs
+                bad_ids = {c["decal_a"] for c in s_confs} | {c["decal_b"] for c in s_confs}
+                for dr in decal_results:
+                    if dr["id"] in bad_ids and "SHARED_ISLAND_CONFLICT" not in dr["issues"]:
+                        dr["issues"].append("SHARED_ISLAND_CONFLICT")
+                        if dr["status"] == "pass":
+                            dr["status"] = "warn"
+                            worst_rank = max(worst_rank, 1)
+
+        # 2b. True 3D UV seam color-mismatch check (handles BOTH welded edges AND glTF split-vertex UV seams!)
         if uv_lay is not None and tset:
             seam_uv_pairs = []
             # Bucket 1-face boundary edges by quantized 3D endpoint coordinates so split glTF seam vertices match!
@@ -726,30 +1011,51 @@ def _run_blender_inner(args):
                 step = max(1, len(seam_uv_pairs) // 600)
                 sampled = seam_uv_pairs[::step][:600]
                 im_p = Image.open(part_png).convert("RGB")
-                pw, ph = im_p.size
                 p_arr = np.array(im_p, dtype=np.uint8)
-                rgb0 = np.empty((len(sampled), 3), dtype=np.float32)
-                rgb1 = np.empty((len(sampled), 3), dtype=np.float32)
-                for si, (u0s, v0s, u1s, v1s) in enumerate(sampled):
-                    x0 = min(pw - 1, max(0, int(round(u0s * (pw - 1)))))
-                    y0 = min(ph - 1, max(0, int(round((1.0 - v0s) * (ph - 1)))))
-                    x1 = min(pw - 1, max(0, int(round(u1s * (pw - 1)))))
-                    y1 = min(ph - 1, max(0, int(round((1.0 - v1s) * (ph - 1)))))
-                    rgb0[si] = p_arr[y0, x0]
-                    rgb1[si] = p_arr[y1, x1]
-                lab0 = _rgb_to_lab_approx(rgb0)
-                lab1 = _rgb_to_lab_approx(rgb1)
-                de = np.linalg.norm(lab0 - lab1, axis=1)
-                med_de = round(float(np.median(de)), 1)
-                p90_de = round(float(np.percentile(de, 90)), 1)
-                hi_pct = round(float((de > 22.0).mean() * 100.0), 1)
-                s_status = "warn" if (p90_de > 32.0 and hi_pct > 25.0) else "pass"
+                diag_dir = final_dir / "_diagnostics"
+                bnd_path = diag_dir / f"{role}_design_boundary.png"
+                bnd_arr = None
+                if bnd_path.is_file():
+                    bnd_im = Image.open(bnd_path).convert("L")
+                    if bnd_im.size != im_p.size:
+                        bnd_im = bnd_im.resize(im_p.size, Image.Resampling.NEAREST)
+                    bnd_arr = np.array(bnd_im, dtype=np.uint8)
+                cls = classify_seam_samples(p_arr, sampled, design_boundary_mask=bnd_arr, delta_e_threshold=18.0)
+
+                if cls["design_boundary_mask_used"]:
+                    s_status = "warn" if (cls["artifact_p90_delta_e"] > 26.0 and cls["artifact_high_contrast_pct"] > 15.0) else "pass"
+                else:
+                    s_status = "warn" if (cls["p90_delta_e"] > 32.0 and cls["high_contrast_seam_pct"] > 25.0) else "pass"
+
+                art_diag_path = None
+                if cls["artifact_points_px"] or cls["intentional_points_px"]:
+                    from PIL import ImageDraw
+                    diag_dir.mkdir(parents=True, exist_ok=True)
+                    vis = im_p.copy()
+                    dr = ImageDraw.Draw(vis)
+                    rad = max(6, im_p.size[0] // 256)
+                    for x, y, _ in cls["intentional_points_px"]:
+                        dr.ellipse([x - rad, y - rad, x + rad, y + rad], outline=(0, 220, 255), width=max(2, rad // 3))
+                    for x, y, _ in cls["artifact_points_px"]:
+                        dr.ellipse([x - rad, y - rad, x + rad, y + rad], outline=(255, 36, 36), width=max(3, rad // 2))
+                    art_diag_p = diag_dir / f"{role}_seam_artifact_diag.png"
+                    vis.save(str(art_diag_p))
+                    art_diag_path = str(art_diag_p)
+
                 uv_seam_audit[role] = {
                     "seam_edges_total": len(seam_uv_pairs),
-                    "seam_edges_sampled": len(sampled),
-                    "median_delta_e": med_de,
-                    "p90_delta_e": p90_de,
-                    "high_contrast_seam_pct": hi_pct,
+                    "seam_edges_sampled": cls["seam_edges_sampled"],
+                    "median_delta_e": cls["median_delta_e"],
+                    "p90_delta_e": cls["p90_delta_e"],
+                    "high_contrast_seam_pct": cls["high_contrast_seam_pct"],
+                    "design_boundary_mask_used": cls["design_boundary_mask_used"],
+                    "intentional_boundary_seams": cls["intentional_boundary_seams"],
+                    "artifact_seams_checked": cls["artifact_seams_checked"],
+                    "artifact_median_delta_e": cls["artifact_median_delta_e"],
+                    "artifact_p90_delta_e": cls["artifact_p90_delta_e"],
+                    "artifact_high_contrast_count": cls["artifact_high_contrast_count"],
+                    "artifact_high_contrast_pct": cls["artifact_high_contrast_pct"],
+                    "artifact_diag_png": art_diag_path,
                     "status": s_status,
                 }
 
@@ -769,6 +1075,9 @@ def _run_blender_inner(args):
             "uv_seam_audit": uv_seam_audit,
             "mipmap_readability": mipmap_readability,
             "mirrored_text_risks": mirrored_text_risks,
+            "uv_stretch_density": uv_stretch_density,
+            "fastener_relief_audit": fastener_relief_audit,
+            "shared_island_conflicts": shared_island_conflicts,
         },
         "decals": decal_results,
     }

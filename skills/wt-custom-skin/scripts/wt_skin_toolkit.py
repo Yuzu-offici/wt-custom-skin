@@ -909,24 +909,195 @@ def apply_historical_weathering(
     return np.clip(out, 0.0, 1.0), np.clip(chip_mask, 0.0, 1.0), np.clip(dirt_mask, 0.0, 1.0), panel_signed
 
 
+def resolve_arachne_target_size(orig_w, orig_h, max_long_edge=4096):
+    """
+    按 Arachne 战雷工作流分辨率策略计算每张贴图的目标尺寸：
+    默认宽高各放大 2 倍，长边上限 4096，严格保留原始宽高比与方向（不强制方图，不做 8K）。
+    例：512x512 -> 1024x1024, 2048x1024 -> 4096x2048, 4096x4096 -> 4096x4096。
+    """
+    ow, oh = max(1, int(orig_w)), max(1, int(orig_h))
+    tw, th = ow * 2, oh * 2
+    long_edge = max(tw, th)
+    if long_edge > max_long_edge:
+        scale = float(max_long_edge) / float(long_edge)
+        tw = max(4, int(round(tw * scale)))
+        th = max(4, int(round(th * scale)))
+    # Keep power-of-two friendly when input is power-of-two
+    return (tw, th)
+
+
+def dilate_uv_islands_safe(img_arr, valid_mask, px=3, protect_mask=None):
+    """
+    保护区感知的 UV 岛边缘安全膨胀（用于消除游戏内拉远/斜视角 UV 接缝黑边）：
+      - 严格在原图保护区恢复之后、生成 DX9 Mipmap 之前执行；
+      - 仅向岛外空白区域向外延展 `px` 像素（默认 3px），绝不覆盖原始岛内像素、不覆盖邻岛、不侵占 protect_mask。
+    支持 float32 [0..1] 或 uint8 [0..255] 的 HxWx3 / HxWx4 数组。
+    """
+    steps = int(px or 0)
+    if steps <= 0 or valid_mask is None:
+        return img_arr
+    h, w = img_arr.shape[:2]
+    is_u8 = (img_arr.dtype == np.uint8)
+    out = img_arr.astype(np.float32, copy=True)
+    filled = (np.asarray(valid_mask) > 0.5)
+    if filled.shape != (h, w):
+        filled = cv2.resize(filled.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0
+    locked = filled.copy()
+    if protect_mask is not None:
+        pm = (np.asarray(protect_mask) > 0.5)
+        if pm.shape != (h, w):
+            pm = cv2.resize(pm.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0
+        locked |= pm
+
+    offsets = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
+    weights = [1.0, 1.0, 1.0, 1.0, 0.707, 0.707, 0.707, 0.707]
+
+    for _ in range(steps):
+        cand = ~locked
+        if not np.any(cand):
+            break
+        acc = np.zeros_like(out, dtype=np.float32)
+        wsum = np.zeros((h, w), dtype=np.float32)
+        for (dy, dx), wt in zip(offsets, weights):
+            src_y0 = max(0, -dy); src_y1 = min(h, h - dy)
+            src_x0 = max(0, -dx); src_x1 = min(w, w - dx)
+            dst_y0 = max(0, dy);  dst_y1 = min(h, h + dy)
+            dst_x0 = max(0, dx);  dst_x1 = min(w, w + dx)
+            m = filled[src_y0:src_y1, src_x0:src_x1]
+            if not np.any(m):
+                continue
+            mf = m.astype(np.float32) * wt
+            acc[dst_y0:dst_y1, dst_x0:dst_x1] += out[src_y0:src_y1, src_x0:src_x1] * mf[:, :, None]
+            wsum[dst_y0:dst_y1, dst_x0:dst_x1] += mf
+        grow = cand & (wsum > 1e-6)
+        if not np.any(grow):
+            break
+        out[grow] = acc[grow] / wsum[grow, None]
+        filled[grow] = True
+        locked[grow] = True
+
+    if is_u8:
+        return np.clip(np.rint(out), 0, 255).astype(np.uint8)
+    return out
+
+
+def _apply_tpdf_dither_u8(rgb_f32, seed=2026):
+    """
+    Deterministic Triangular-PDF sub-pixel dithering (+/- 0.5 LSB) before 8-bit quantization.
+    Eliminates visible 8-bit gradient banding on smooth dark/emerald/noir airframe coats
+    without adding noticeable grain or altering Alpha/normal channels.
+    """
+    arr = np.asarray(rgb_f32, dtype=np.float32)
+    h, w = arr.shape[:2]
+    rng = np.random.default_rng(seed)
+    # Two independent uniform noises summed -> triangular PDF in [-0.5, +0.5] LSB
+    noise = (rng.random((h, w, 1), dtype=np.float32) - rng.random((h, w, 1), dtype=np.float32)) * 0.5
+    return np.clip(np.rint(arr * 255.0 + noise), 0.0, 255.0).astype(np.uint8)
+
+
+def compute_fastener_relief_map(norm_png_path, target_size=None, slope_thresh=0.14):
+    """
+    Clean-room normal-map fastener/hinge/louver relief detector.
+    Extracts high-frequency surface relief (rivet clusters, hinges, latches, vents) from unpacked
+    *_n_normal.png using tangent-plane slope deviation + Sobel gradient magnitude.
+    Returns float32 [0..1] relief density map at target_size (w, h).
+    """
+    if not norm_png_path or not os.path.isfile(norm_png_path):
+        return None
+    img = Image.open(norm_png_path).convert("RGB")
+    if target_size is not None and img.size != tuple(target_size):
+        img = img.resize(tuple(target_size), Image.Resampling.BILINEAR)
+    arr = np.asarray(img, dtype=np.float32) / 255.0
+    # Unpacked WT normal tangent components live in R/G centered around 0.5
+    nx = (arr[:, :, 0] - 0.5) * 2.0
+    ny = (arr[:, :, 1] - 0.5) * 2.0
+    slope = np.sqrt(nx * nx + ny * ny)
+    # High-frequency normal transition (catches recessed panel hinges, bolts, louvers)
+    gx = cv2.Sobel(nx, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(ny, cv2.CV_32F, 0, 1, ksize=3)
+    hf = np.sqrt(gx * gx + gy * gy) * 0.35
+    relief = np.clip((np.maximum(slope, hf) - slope_thresh) / max(1e-4, 0.55 - slope_thresh), 0.0, 1.0)
+    # Light morphological smoothing to form coherent avoidance footprints around fasteners
+    relief = cv2.GaussianBlur(relief.astype(np.float32), (5, 5), 0)
+    return np.clip(relief, 0.0, 1.0)
+
+
+def audit_shared_island_conflicts(decal_masks, uv_conflict_mask, allow_conflict_ids=None, overlap_threshold=0.12):
+    """
+    Detect conflicting decal projections that write different artwork/offsets onto the same
+    shared/stacked UV island pixels (uv_conflict_mask > 0.25).
+    Decals explicitly opting into symmetric stacked painting via `allow_uv_conflict` are exempted.
+    Returns a list of conflict records sorted by descending overlap ratio.
+    """
+    if uv_conflict_mask is None or not decal_masks:
+        return []
+    allow_set = set(allow_conflict_ids or ())
+    conf_bin = np.asarray(uv_conflict_mask, dtype=np.float32) > 0.25
+    if int(conf_bin.sum()) == 0:
+        return []
+
+    active = {}
+    for did, m in decal_masks.items():
+        if did in allow_set or m is None:
+            continue
+        m_arr = np.asarray(m, dtype=np.float32)
+        if m_arr.shape != conf_bin.shape:
+            m_arr = cv2.resize(m_arr, (conf_bin.shape[1], conf_bin.shape[0]), interpolation=cv2.INTER_NEAREST)
+        hit = (m_arr > 0.25) & conf_bin
+        cnt = int(hit.sum())
+        if cnt >= 24:
+            active[did] = (hit, cnt)
+
+    ids = sorted(active.keys())
+    conflicts = []
+    for i in range(len(ids)):
+        id_a = ids[i]
+        hit_a, cnt_a = active[id_a]
+        for j in range(i + 1, len(ids)):
+            id_b = ids[j]
+            hit_b, cnt_b = active[id_b]
+            inter = int((hit_a & hit_b).sum())
+            if inter < 24:
+                continue
+            ratio = inter / float(min(cnt_a, cnt_b))
+            if ratio >= overlap_threshold:
+                conflicts.append({
+                    "decal_a": id_a,
+                    "decal_b": id_b,
+                    "shared_overlap_px": inter,
+                    "overlap_ratio": round(ratio, 3),
+                })
+    conflicts.sort(key=lambda x: x["overlap_ratio"], reverse=True)
+    return conflicts
+
+
 def write_dx9_dds(
     rgb_or_bgra, out_path, is_bgra=False, vehicle_type="ground",
-    alpha_val=None, alpha_mask=None, generate_mipmaps=True
+    alpha_val=None, alpha_mask=None, generate_mipmaps=True,
+    dilate_px=0, uv_valid_mask=None, protect_mask=None, dither=True
 ):
     """
     输出战雷 100% 兼容的 128 字节经典 DX9 A8R8G8B8 未压缩 DDS（无 DX10 扩展头）。
     - ground 陆战载具 _c.dds 自动采用 alpha_val=0（100% 覆盖默认平铺迷彩）
     - air 空战载具 _c.dds / _a.dds 自动采用 alpha_val=255（完全不透明）
     - alpha_mask: 可选 2D uint8/float [0..1] 阵列，用于 net_* 铁丝网/伪装网/光学镜片保留原始镂空 Alpha！
+    - dilate_px: 可选保护区感知 UV 岛边缘外扩像素数（如 Arachne 工作流推荐 3px），严格在 Mipmap 前执行。
+    - dither: 默认 True，仅对 float32 Albedo 量化至 8-bit 前施加确定性 TPDF 亚像素抖动（±0.5 LSB），消除渐变暗部色带。
     - generate_mipmaps: 默认 True，逐级生成完整 DX9 Mipmap 链（dwFlags=0x2100F, caps1=0x401008），
       彻底消除远距与斜视角下细条纹、数码像素迷彩和文字的闪烁与摩尔纹。
     """
     if alpha_val is None:
         alpha_val = 0 if vehicle_type == "ground" else 255
 
+    if dilate_px and uv_valid_mask is not None:
+        rgb_or_bgra = dilate_uv_islands_safe(rgb_or_bgra, uv_valid_mask, px=dilate_px, protect_mask=protect_mask)
+
     if not is_bgra:
         h, w, _ = rgb_or_bgra.shape
-        u8 = np.clip(rgb_or_bgra * 255.0, 0, 255).astype(np.uint8)
+        if dither and np.issubdtype(np.asarray(rgb_or_bgra).dtype, np.floating):
+            u8 = _apply_tpdf_dither_u8(rgb_or_bgra)
+        else:
+            u8 = np.clip(rgb_or_bgra * 255.0, 0, 255).astype(np.uint8)
         bgra = np.empty((h, w, 4), dtype=np.uint8)
         bgra[:, :, 0] = u8[:, :, 2]
         bgra[:, :, 1] = u8[:, :, 1]

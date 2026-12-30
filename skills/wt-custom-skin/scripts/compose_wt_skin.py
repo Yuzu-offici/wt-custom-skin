@@ -328,6 +328,40 @@ def main():
     for d in manifest.get("decals") or []:
         decals_by_target.setdefault(d["target"], []).append(d)
 
+    # Optional P1: Geometry-guided multi-view 2D->3D transfer (OrthoTex Route C)
+    mv_cfg = spec.get("multiview_transfer") or {}
+    mv_manifest = None
+    if mv_cfg.get("enabled") and (mv_cfg.get("views") or {}):
+        mv_script = Path(__file__).resolve().parent / "wt_multiview_transfer.py"
+        if mv_script.is_file():
+            mv_out = bake_dir / "_multiview"
+            mv_out.mkdir(parents=True, exist_ok=True)
+            mv_res = int(mv_cfg.get("res") or manifest["parts"].get("body", {}).get("size", [2048])[0])
+            base_hex = "#{:02X}{:02X}{:02X}".format(*[int(c) for c in palette_rgb["primary_base"]])
+            mv_cmd = [
+                sys.executable, str(mv_script),
+                "--profile", str(spec["profile_path"]),
+                "--out-dir", str(mv_out),
+                "--res", str(mv_res),
+                "--base-color", str(mv_cfg.get("base_color") or base_hex),
+                "--blend-levels", str(int(mv_cfg.get("blend_levels", 3))),
+                "--diffusion-max-m", str(float(mv_cfg.get("diffusion_max_m", 0.80))),
+                "--diffusion-iters", str(int(mv_cfg.get("diffusion_iters", 12))),
+            ]
+            for vn, vp in (mv_cfg.get("views") or {}).items():
+                mv_cmd.extend(["--view", f"{vn}={vp}"])
+            if mv_cfg.get("mirror_lr", True):
+                mv_cmd.append("--mirror-lr")
+            if mv_cfg.get("ortho_meta"):
+                mv_cmd.extend(["--ortho-meta", str(mv_cfg["ortho_meta"])])
+            if args.blender_exe:
+                mv_cmd.extend(["--blender-exe", args.blender_exe])
+            mv_log = final_dir / "_logs" / "multiview_transfer.log"
+            mres = run_subprocess_logged(mv_cmd, log_path=str(mv_log), brief=args.brief)
+            mv_mp = mv_out / "multiview_manifest.json"
+            if mres.returncode == 0 and mv_mp.is_file():
+                mv_manifest = json.loads(mv_mp.read_text(encoding="utf-8"))
+
     composed_parts = {}
     decal_report = {}
     diag_report = {}
@@ -339,6 +373,17 @@ def main():
         suf = pinfo.get("albedo_suffix", "c")
 
         base_c = load_rgb(pinfo["base_c"], (w, h))
+        mv_anchor_msk = None
+        if mv_manifest and role in (mv_manifest.get("roles") or {}):
+            r_mv = mv_manifest["roles"][role]
+            mv_f = r_mv.get("final_png")
+            mv_a = r_mv.get("hard_anchor_lock_png")
+            if mv_f and os.path.isfile(mv_f):
+                mv_rgb = load_rgb(mv_f, (w, h))
+                mv_op = float(np.clip(mv_cfg.get("opacity", 1.0), 0.0, 1.0))
+                base_c = base_c * (1.0 - mv_op) + mv_rgb * mv_op
+            if mv_a and os.path.isfile(mv_a):
+                mv_anchor_msk = load_gray(mv_a, (w, h))
         zones_rgb = load_rgb(pinfo["zones_msk"], (w, h))
         accent_msk = zones_rgb[:, :, 0]
         dark_msk = zones_rgb[:, :, 1]
@@ -387,13 +432,24 @@ def main():
             dark_msk = np.clip(np.maximum(dark_msk, shared_lr[:, :, 0]), 0.0, 1.0)
 
         art_union = np.zeros((h, w), dtype=np.float32)
+        if mv_anchor_msk is not None:
+            art_union = np.clip(np.maximum(art_union, mv_anchor_msk * 0.85), 0.0, 1.0)
         part_decals = decals_by_target.get(role, [])
+        skipped_decals = []
+        valid_part_decals = []
         if part_decals:
             layer_inputs = []
             decal_cols = {}
             for d in part_decals:
-                dc = load_rgb(d["baked_c"], (w, h))
-                dm = load_gray(d["baked_m"], (w, h))
+                # Localized decal error isolation: one corrupt/missing baked decal never aborts healthy layers
+                try:
+                    dc = load_rgb(d["baked_c"], (w, h))
+                    dm = load_gray(d["baked_m"], (w, h))
+                except Exception as exc:
+                    skipped_decals.append({"id": d.get("id"), "zone": d.get("zone"), "error": str(exc)})
+                    print(f"WARN: isolated decal error on '{d.get('id')}' ({exc}); keeping other layers intact.")
+                    continue
+                valid_part_decals.append(d)
                 decal_cols[d["id"]] = dc
                 layer_inputs.append({
                     "id": d["id"],
@@ -403,28 +459,68 @@ def main():
                     "allow_uv_conflict": d.get("allow_uv_conflict", False),
                     "allow_lr_mirror": d.get("allow_lr_mirror", False),
                 })
+            if skipped_decals:
+                decal_report["_skipped_decals_" + role] = skipped_decals
 
-            wheel_guard = np.clip(rubber_msk + hub_msk, 0.0, 1.0) if (rubber_msk is not None and hub_msk is not None) else rubber_msk
-            iso_map, art_union, stats = isolate_decal_layers(
-                layer_inputs,
-                m_lfull=m_lfull,
-                m_rfull=m_rfull,
-                wheel_mask=wheel_guard,
-                uv_conflict=uv_conf,
-                mech_protect=mech_prot,
-            )
-            decal_report.update(stats)
+            if layer_inputs:
+                wheel_guard = np.clip(rubber_msk + hub_msk, 0.0, 1.0) if (rubber_msk is not None and hub_msk is not None) else rubber_msk
+                iso_map, art_union, stats = isolate_decal_layers(
+                    layer_inputs,
+                    m_lfull=m_lfull,
+                    m_rfull=m_rfull,
+                    wheel_mask=wheel_guard,
+                    uv_conflict=uv_conf,
+                    mech_protect=mech_prot,
+                )
+                decal_report.update(stats)
 
-            # Save final isolated UV masks so qc_wt_skin.py can audit true 3D visibility & notches
-            iso_dir = final_dir / "_iso_masks"
-            iso_dir.mkdir(parents=True, exist_ok=True)
-            for lid, m_arr in iso_map.items():
-                Image.fromarray(np.clip(m_arr * 255.0, 0, 255).astype(np.uint8), "L").save(str(iso_dir / f"{lid}_iso.png"))
+                # Save final isolated UV masks so qc_wt_skin.py can audit true 3D visibility & notches
+                iso_dir = final_dir / "_iso_masks"
+                iso_dir.mkdir(parents=True, exist_ok=True)
+                for lid, m_arr in iso_map.items():
+                    Image.fromarray(np.clip(m_arr * 255.0, 0, 255).astype(np.uint8), "L").save(str(iso_dir / f"{lid}_iso.png"))
 
-            # Composite in ascending z_order
-            for d in sorted(part_decals, key=lambda x: (int(x["z_order"]), x["index"])):
-                m_iso = iso_map[d["id"]][:, :, None]
-                col = col * (1.0 - m_iso) + decal_cols[d["id"]] * m_iso
+                # Composite in ascending z_order
+                for d in sorted(valid_part_decals, key=lambda x: (int(x["z_order"]), x["index"])):
+                    m_iso = iso_map[d["id"]][:, :, None]
+                    col = col * (1.0 - m_iso) + decal_cols[d["id"]] * m_iso
+            else:
+                iso_map = {}
+        part_decals = valid_part_decals
+
+        # P0-1 (OrthoTex Open Question #2): Build declarative intentional design-boundary mask
+        # Combines decal edges, base-coat zone splits (accent/dark/metal), and interior base_c transitions
+        # so qc_wt_skin.py can strictly separate intentional color splits from true artifact UV seams.
+        diag_dir = final_dir / "_diagnostics"
+        diag_dir.mkdir(parents=True, exist_ok=True)
+        k_edge = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        k_pad = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        design_bnd = np.zeros((h, w), dtype=np.uint8)
+        for zm in (accent_msk, dark_msk, metal_msk, mech_prot):
+            if zm is not None:
+                z_bin = (zm > 0.25).astype(np.uint8) * 255
+                z_grad = cv2.morphologyEx(z_bin, cv2.MORPH_GRADIENT, k_edge)
+                design_bnd = np.maximum(design_bnd, z_grad)
+        if part_decals:
+            for d in part_decals:
+                m_iso_u8 = (iso_map[d["id"]] > 0.15).astype(np.uint8) * 255
+                d_grad = cv2.morphologyEx(m_iso_u8, cv2.MORPH_GRADIENT, k_edge)
+                design_bnd = np.maximum(design_bnd, d_grad)
+            # Inside decal interiors, strong local artwork color gradients (e.g. crisp vector stripes/text)
+            # are also intentional design features rather than projection seam errors.
+            if art_union.max() > 0.15:
+                art_u8 = (art_union > 0.35).astype(np.uint8) * 255
+                art_eroded = cv2.erode(art_u8, k_edge)
+                col_u8 = np.clip(col * 255.0, 0, 255).astype(np.uint8)
+                gx = cv2.Sobel(col_u8, cv2.CV_32F, 1, 0, ksize=3)
+                gy = cv2.Sobel(col_u8, cv2.CV_32F, 0, 1, ksize=3)
+                gmag = np.sqrt((gx * gx + gy * gy).sum(axis=2))
+                art_edges = ((gmag > 95.0) & (art_eroded > 0)).astype(np.uint8) * 255
+                design_bnd = np.maximum(design_bnd, art_edges)
+        if design_bnd.max() > 0:
+            design_bnd = cv2.dilate(design_bnd, k_pad)
+        design_bnd_path = diag_dir / f"{role}_design_boundary.png"
+        Image.fromarray(design_bnd, "L").save(str(design_bnd_path))
 
         # Extract raw rivets / aviation panel lines & wood mask
         raw_c_path = _find_raw_texture(raw_search, prefix, kind=suf)
@@ -540,6 +636,7 @@ def main():
         "deployed": bool(args.deploy),
         "decal_isolation_stats": decal_report,
         "conflict_diagnostics": diag_report,
+        "multiview_transfer": mv_manifest,
     }
     report_path = final_dir / "compose_report.json"
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -656,8 +753,17 @@ def main():
             ]
             sc = qc_report.get("surface_checks") or {}
             surf_brief = {
-                "uv_seams": {k: {"p90_de": v["p90_delta_e"], "hi_pct": v["high_contrast_seam_pct"], "status": v["status"]}
-                             for k, v in (sc.get("uv_seam_audit") or {}).items()},
+                "uv_seams": {
+                    k: {
+                        "p90_de": v["p90_delta_e"],
+                        "hi_pct": v["high_contrast_seam_pct"],
+                        "artifact_p90_de": v.get("artifact_p90_delta_e"),
+                        "artifact_hi_pct": v.get("artifact_high_contrast_pct"),
+                        "intentional_exempt": v.get("intentional_boundary_seams"),
+                        "status": v["status"],
+                    }
+                    for k, v in (sc.get("uv_seam_audit") or {}).items()
+                },
                 "mip_retention": {k: v["contrast_retention_pct"] for k, v in (sc.get("mipmap_readability") or {}).items()},
                 "mirrored_text_risks": [r["id"] for r in (sc.get("mirrored_text_risks") or [])],
             }
@@ -792,6 +898,10 @@ def main():
         for ak in (prof.get("ground_accessory_groups") or {}).keys():
             if ak not in accs:
                 accs.append(ak)
+        # Skip accessory prefixes already baked as first-class parts/addons (avoids
+        # duplicate DDS/BLK entries such as Freccia's freccia_mg in both lists).
+        baked_prefixes = {cp["prefix"] for cp in composed_parts.values()}
+        accs = [a for a in accs if a not in baked_prefixes]
         camo_tiles = list(tpl_info.get("camo_tile_slots") or [])
         if accs or camo_tiles:
             replace_pairs.extend(generate_ground_accessory_textures(

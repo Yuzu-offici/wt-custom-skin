@@ -1,0 +1,254 @@
+{
+  "api": 1,
+  "id": "wt-custom-skin",
+  "name": "战雷3D痛涂引擎",
+  "version": "1.7.4",
+  "description": "将 wt-custom-skin 的中英文载具检索、参考图智能配色、12 套实测战雷 PBR 漆面与 4 档做旧预设、四级未覆盖盲区与视觉显著性审计、声明式设计边界与伪接缝诊断、TPDF 防渐变色带与紧固件/共享岛/拉伸审计、空战 3D 挂弹涂装、静态涂装全检及 Blender Cycles 外部棚拍渲染接入 Arachne 0.4.0 / 0.5.0 工作台。",
+  "requires": {
+    "minVersion": "0.4.0",
+    "capabilities": ["aep-1", "file.input", "parameters.selectors", "preview.token"]
+  },
+  "permissions": [
+    "process",
+    "material.read",
+    "material.write",
+    "paint.read",
+    "file.input",
+    "mesh.read",
+    "texture.read",
+    "render.read",
+    "render.run",
+    "render.external",
+    "panel"
+  ],
+  "executable": "wt_arachne_bridge.exe",
+  "panel": "panel.html",
+  "toolbar": true,
+  "texture": true,
+  "commands": [
+    {
+      "id": "inspect",
+      "kind": "inspect",
+      "label": "查询工程材质与图层"
+    },
+    {
+      "id": "lookup-unit",
+      "kind": "rpc",
+      "label": "中英文载具检索",
+      "description": "按中文或英文名从本机战雷客户端检索精确 unit_id、科技树国家、类型、顶层模型名与本地模板。",
+      "parameters": {
+        "query": {
+          "type": "string",
+          "description": "载具中文/英文名或部分 ID（例如 苏-39、96B、T-80UD、大和）"
+        },
+        "vehicle-type": {
+          "type": "string",
+          "description": "可选按载具类型过滤",
+          "enum": ["all", "ground", "air", "heli", "ship"],
+          "default": "all"
+        }
+      }
+    },
+    {
+      "id": "pbr-preset",
+      "kind": "rpc",
+      "label": "应用战雷PBR漆面预设",
+      "description": "将 12 套实测校准的战雷 PBR 预设与工作流 4 档漆面（纯新/新漆/轻微使用感/原版做旧）写入选中材质槽的填充层，支持预览与单次撤销。",
+      "parameters": {
+        "slot": {
+          "type": "string",
+          "selector": "slot",
+          "description": "目标材质槽名"
+        },
+        "preset": {
+          "type": "string",
+          "description": "12 套战雷实测 PBR 表面预设",
+          "enum": [
+            "gloss_porcelain",
+            "gloss_metallic",
+            "candy_clearcoat",
+            "ceramic_pastel",
+            "air_itasha_silk",
+            "air_stealth_ram",
+            "anodized_titanium",
+            "bare_aluminum",
+            "tactical_satin",
+            "carbon_stealth",
+            "weathered_matte",
+            "desert_dusty"
+          ],
+          "default": "air_itasha_silk"
+        },
+        "finish-tier": {
+          "type": "string",
+          "description": "工作流 4 档漆面状态（纯新/新漆/轻微使用感/原版做旧）",
+          "enum": ["brand_new", "fresh_paint", "light_wear", "native_weathered"],
+          "default": "fresh_paint"
+        },
+        "zone": {
+          "type": "string",
+          "description": "区域类型（决定光滑度/金属度曲线）",
+          "enum": ["base", "art", "trim", "metal", "rubber"],
+          "default": "base"
+        },
+        "layer-filter": {
+          "type": "string",
+          "description": "可选：仅修改名称包含该关键字的填充层；留空则修改该槽所有可写填充层",
+          "default": ""
+        }
+      }
+    },
+    {
+      "id": "analyze-ref",
+      "kind": "rpc",
+      "label": "参考图智能配色",
+      "description": "用 CIELAB 色彩分析上传的参考图（≤4 MiB），推导 5 色工程色板与推荐 8×12 风格/PBR；可选将主底色直接写入指定材质槽填充层。",
+      "parameters": {
+        "reference": "file",
+        "slot": {
+          "type": "string",
+          "description": "可选：同时将推导主底色写入该材质槽的可写底色填充层",
+          "default": ""
+        },
+        "apply-color": {
+          "type": "boolean",
+          "description": "是否同时生成填充层底色修改（edits）",
+          "default": false
+        }
+      }
+    },
+    {
+      "id": "verify-skin",
+      "kind": "rpc",
+      "label": "战雷涂装静态全检",
+      "description": "检查 UserSkins 涂装目录、单个 .blk 或 .zip 包的 DX9/TGA 文件头、Mipmap、注释与路径安全；支持双副本 SHA-256 一致性对账。",
+      "parameters": {
+        "skin-path": {
+          "type": "string",
+          "description": "待检涂装目录、.blk 或 .zip 的绝对路径"
+        },
+        "unit-id": {
+          "type": "string",
+          "description": "可选：期望匹配的精确单位 ID（如 su_25tm）",
+          "default": ""
+        },
+        "compare-dir": {
+          "type": "string",
+          "description": "可选：归档副本目录（自动核对两处文件名与 SHA-256 完全一致）",
+          "default": ""
+        }
+      }
+    },
+    {
+      "id": "blindspot-audit",
+      "kind": "rpc",
+      "label": "四级盲区与视觉显著性审计",
+      "description": "基于防漏检 BVH 射线与战雷第三人称视觉显著性模型，将载具未覆盖区域拆分为真不可见/对称可解/特殊角度/高显著性缺口四级，并导出 Arachne 可叠加参考图。",
+      "parameters": {
+        "profile-path": {
+          "type": "string",
+          "description": "vehicle_profile.json 绝对路径"
+        },
+        "views": {
+          "type": "string",
+          "description": "逗号分隔设计视图（留空则自动：空战 top,left；陆战 top,left,rear）",
+          "default": ""
+        },
+        "res": {
+          "type": "number",
+          "minimum": 256,
+          "maximum": 2048,
+          "default": 1024
+        },
+        "out-dir": {
+          "type": "string",
+          "description": "可选：输出目录（留空则输出至 bake_dir/_blindspot）",
+          "default": ""
+        }
+      }
+    },
+    {
+      "id": "seam-audit",
+      "kind": "rpc",
+      "label": "设计边界与伪接缝诊断",
+      "description": "区分涂装声明式设计分色边界与真实伪 UV 接缝，输出伪接缝 P90 色差、豁免数与红/青双色诊断图路径。",
+      "parameters": {
+        "qc-or-final": {
+          "type": "string",
+          "description": "qc_report.json 或 final_png/<skin> 目录的绝对路径"
+        },
+        "spec-path": {
+          "type": "string",
+          "description": "可选：skin_spec.json 路径（若需要重新运行 3D 质检）",
+          "default": ""
+        },
+        "rerun": {
+          "type": "boolean",
+          "description": "是否强制重新运行 qc_wt_skin.py（需提供 spec-path）",
+          "default": false
+        }
+      }
+    },
+    {
+      "id": "ordnance-pack",
+      "kind": "rpc",
+      "label": "空战3D导弹与挂弹涂装",
+      "description": "从游戏资源发现战机挂载导弹/吊舱真实 _c/_n 前缀，或执行 3D 圆柱烘焙预览与增量合并 .blk 部署。",
+      "parameters": {
+        "unit-id": {
+          "type": "string",
+          "description": "战机精确 unit_id（例如 j_16、su_25tm）"
+        },
+        "mode": {
+          "type": "string",
+          "description": "执行模式：discover（速查槽位）/ init-spec / preview / deploy",
+          "enum": ["discover", "init-spec", "preview", "deploy"],
+          "default": "discover"
+        },
+        "filter": {
+          "type": "string",
+          "description": "可选：逗号分隔关键字过滤挂弹（如 pl_12a,pl_8,ld_10）",
+          "default": ""
+        },
+        "spec-path": {
+          "type": "string",
+          "description": "ordnance_spec.json 路径（init-spec/preview/deploy 使用）",
+          "default": ""
+        },
+        "skin-dir": {
+          "type": "string",
+          "description": "目标 UserSkins/<skin> 目录（仅 deploy 模式使用）",
+          "default": ""
+        }
+      }
+    },
+    {
+      "id": "cycles-render",
+      "kind": "render.external",
+      "label": "Blender Cycles 棚拍渲染",
+      "description": "调用本机 Blender 4.x Cycles GPU 渲染工作台冻结的带贴图 scene.glb。",
+      "parameters": {
+        "width": {
+          "type": "number",
+          "minimum": 128,
+          "maximum": 4096,
+          "default": 1280
+        },
+        "height": {
+          "type": "number",
+          "minimum": 128,
+          "maximum": 4096,
+          "default": 720
+        }
+      }
+    },
+    {
+      "id": "cycles-status",
+      "kind": "render.status",
+      "label": "查询 Cycles 渲染进度",
+      "parameters": {
+        "job": "string"
+      }
+    }
+  ]
+}

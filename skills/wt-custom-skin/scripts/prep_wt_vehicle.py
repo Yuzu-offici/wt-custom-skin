@@ -62,6 +62,21 @@ def _find_grp_archive(game_dir, unit_id, vehicle_type):
         hits = [h for h in hits if not any(ex in os.path.basename(h).lower() for ex in ("_logic", "_xray"))]
         if hits:
             return sorted(hits, key=lambda p: len(os.path.basename(p)))[0]
+
+    # Omnibus pack header scan (e.g. content/base/res/aircrafts/air.grp for newer jets like j_16)
+    needle = unit_id.encode("ascii", errors="ignore")
+    if needle:
+        for folder in folders:
+            for cand in sorted(glob.glob(os.path.join(content_dir, "**", folder, "*.grp"), recursive=True)):
+                bn = os.path.basename(cand).lower()
+                if any(ex in bn for ex in ("_logic", "_xray")):
+                    continue
+                try:
+                    with open(cand, "rb") as fh:
+                        if needle in fh.read(262144):
+                            return cand
+                except OSError:
+                    pass
     return None
 
 
@@ -170,7 +185,7 @@ def _run_outer(args):
     lookup_info = None
     if getattr(args, "build_lookup_cache", False):
         import wt_uv_lookup
-        lk_dir = str(unit_dir / "lookup_cache")
+        lk_dir = str(model_dir / "lookup_cache")
         lookup_info = wt_uv_lookup.build_lookup_cache(
             str(gltf_path), lk_dir, blender_exe=env["blender_exe"],
         )
@@ -779,6 +794,120 @@ def _run_blender_inner(args):
                     stack.append((start_c, cur_h))
         return best_usable if best_usable[4] > 0 else best_any
 
+    mesh_health = {}
+
+    def _audit_and_sanitize_bmesh(bm_w):
+        """
+        OrthoTex exp04 / 5.2.5 inspired geometry guard:
+        1. Count coincident vertices (0.5 mm quantized) for overlapping-mesh diagnostics.
+        2. Strip non-paintable FX / cutout / glass slots (weapon_fire, jet_flame, optic_glass, net_*)
+           from the temporary raycast bmesh so invisible cards never block BVH occlusion rays.
+        3. Classify connected face components into closed manifolds vs open shells (canopy/flaps);
+           flip inward-facing closed manifolds via signed volume ONLY on this temporary bmesh
+           (never alters exported glTF geometry or native UV).
+        """
+        nonlocal mesh_health
+        fx_re = re.compile(r"(weapon_fire|jet_flame|flame_diamond|optic_glass|canopy_glass|_glass\b|^glass\b|\bnet_|camo_net)", re.I)
+        fx_slots = set()
+        for sd in slot_details:
+            nm = f"{sd.get('prefix', '')} {sd.get('mat_name', '')} {sd.get('tex', '')}"
+            if fx_re.search(nm):
+                fx_slots.add(int(sd["slot"]))
+
+        # 1. Coincident vertex check (before stripping)
+        q_counts = {}
+        for v in bm_w.verts:
+            k = (int(round(v.co.x * 2000)), int(round(v.co.y * 2000)), int(round(v.co.z * 2000)))
+            q_counts[k] = q_counts.get(k, 0) + 1
+        coincident_groups = sum(1 for c in q_counts.values() if c > 1)
+        coincident_verts = sum(c - 1 for c in q_counts.values() if c > 1)
+        total_verts = max(1, len(bm_w.verts))
+
+        # 2. Strip FX / transparent slots from raycast bmesh
+        stripped_fx_faces = 0
+        if fx_slots:
+            to_del = [f for f in bm_w.faces if f.material_index in fx_slots]
+            stripped_fx_faces = len(to_del)
+            if to_del:
+                bmesh.ops.delete(bm_w, geom=to_del, context='FACES')
+        bm_w.faces.ensure_lookup_table()
+
+        # 3. Welded topology audit on a disposable copy (glTF splits vertices along UV/hard seams!)
+        # Tag each original face index so inverted closed shells map cleanly back without touching UVs.
+        orig_lay = bm_w.faces.layers.int.new("_orig_fi")
+        for idx_f, f in enumerate(bm_w.faces):
+            f[orig_lay] = idx_f
+        bm_topo = bm_w.copy()
+        bmesh.ops.remove_doubles(bm_topo, verts=bm_topo.verts[:], dist=0.0005)
+        bm_topo.faces.ensure_lookup_table()
+        topo_orig_lay = bm_topo.faces.layers.int.get("_orig_fi")
+
+        visited = set()
+        closed_shells = 0
+        inverted_closed = 0
+        inverted_faces_fixed = 0
+        open_shells = 0
+        open_shell_faces = 0
+        flip_orig_indices = []
+
+        for f in bm_topo.faces:
+            fi = f.index
+            if fi in visited:
+                continue
+            comp = []
+            stack = [f]
+            visited.add(fi)
+            is_closed = True
+            while stack:
+                cur = stack.pop()
+                comp.append(cur)
+                for e in cur.edges:
+                    if len(e.link_faces) != 2:
+                        is_closed = False
+                    for nf in e.link_faces:
+                        nfi = nf.index
+                        if nfi not in visited:
+                            visited.add(nfi)
+                            stack.append(nf)
+            if is_closed and len(comp) >= 4:
+                closed_shells += 1
+                vol6 = 0.0
+                for cf in comp:
+                    vs = cf.verts
+                    if len(vs) >= 3:
+                        v0, v1, v2 = vs[0].co, vs[1].co, vs[2].co
+                        vol6 += v0.dot(v1.cross(v2))
+                if (vol6 / 6.0) < -1e-7:
+                    inverted_closed += 1
+                    inverted_faces_fixed += len(comp)
+                    if topo_orig_lay is not None:
+                        for cf in comp:
+                            flip_orig_indices.append(int(cf[topo_orig_lay]))
+            else:
+                open_shells += 1
+                open_shell_faces += len(comp)
+
+        bm_topo.free()
+        for oidx in flip_orig_indices:
+            if 0 <= oidx < len(bm_w.faces):
+                bm_w.faces[oidx].normal_flip()
+        bm_w.faces.layers.int.remove(orig_lay)
+        bm_w.normal_update()
+        mesh_health = {
+            "total_verts": total_verts,
+            "coincident_verts": int(coincident_verts),
+            "coincident_vert_pct": round(coincident_verts * 100.0 / total_verts, 3),
+            "coincident_groups": int(coincident_groups),
+            "stripped_fx_slots": sorted(fx_slots),
+            "stripped_fx_faces": int(stripped_fx_faces),
+            "closed_shells": int(closed_shells),
+            "inverted_closed_shells_fixed": int(inverted_closed),
+            "inverted_faces_fixed": int(inverted_faces_fixed),
+            "open_shells": int(open_shells),
+            "open_shell_faces": int(open_shell_faces),
+        }
+        return mesh_health
+
     def _compute_safe_zones(uv_conflict_lookup):
         """
         BVHTree world-space raycast geometric solver.
@@ -791,7 +920,7 @@ def _run_blender_inner(args):
         bm_w.transform(mw)
         bmesh.ops.triangulate(bm_w, faces=bm_w.faces[:])
         bm_w.faces.ensure_lookup_table()
-        bm_w.normal_update()
+        _audit_and_sanitize_bmesh(bm_w)
         uv_lay = bm_w.loops.layers.uv.active
         bvh = BVHTree.FromBMesh(bm_w)
 
@@ -1216,6 +1345,7 @@ def _run_blender_inner(args):
         "air_zone_masks": air_zone_masks,
         "ground_zone_masks": ground_zone_masks,
         "safe_zones": safe_zones,
+        "mesh_health": mesh_health,
         "uv_conflicts": uv_conflicts,
         "template_blk_info": template_info,
         "slot_groups": slot_groups,

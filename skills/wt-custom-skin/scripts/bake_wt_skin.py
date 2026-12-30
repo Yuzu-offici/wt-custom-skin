@@ -84,6 +84,18 @@ def _expand_mirror_pair_decals(raw_decals):
             if base.get("rotation_deg"):
                 mir["rotation_deg"] = -float(base["rotation_deg"])
 
+        if isinstance(base.get("custom_frame"), dict):
+            cf = dict(base["custom_frame"])
+            if isinstance(cf.get("n_proj"), (list, tuple)) and len(cf["n_proj"]) == 3:
+                nx, ny, nz = [float(c) for c in cf["n_proj"]]
+                cf["n_proj"] = [nx, -ny, nz]
+            if isinstance(cf.get("t_v"), (list, tuple)) and len(cf["t_v"]) == 3:
+                vx, vy, vz = [float(c) for c in cf["t_v"]]
+                cf["t_v"] = [vx, -vy, vz]
+            if isinstance(cf.get("t_u"), (list, tuple)) and len(cf["t_u"]) == 3:
+                ux, uy, uz = [float(c) for c in cf["t_u"]]
+                cf["t_u"] = [-ux, uy, -uz]
+            mir["custom_frame"] = cf
         if isinstance(base.get("bounds"), (list, tuple)) and len(base["bounds"]) == 4:
             u0, u1, v0, v1 = [float(x) for x in base["bounds"]]
             mir["bounds"] = [round(-u1, 5), round(-u0, 5), round(v0, 5), round(v1, 5)]
@@ -766,6 +778,8 @@ def _compute_cache_keys(spec, prof, res_max, palette_rgb, wheel_rgb, style_key):
         "wheel_rgb": wheel_rgb,
         "hazard_stripes": bool(base_coat_cfg.get("hazard_stripes", False)),
         "use_radial_wheels": bool(base_coat_cfg.get("use_radial_wheels", True)),
+        "wheel_y_gate": base_coat_cfg.get("wheel_y_gate"),
+        "wheel_outer_only": bool(base_coat_cfg.get("wheel_outer_only", False)),
         "wheels": prof.get("detected_wheels") or [],
     })
 
@@ -1212,7 +1226,20 @@ def _run_blender_inner(args):
             r_min = r_i if r_min is None else _math(nt, 'MINIMUM', r_min, r_i)
         # Gate to outer wheel track band (|Y| > 0.45 * half_width) so inner hull belly isn't touched
         abs_y = _math(nt, 'ABSOLUTE', sep_pos.outputs['Y'])
-        y_gate = _map_range(nt, abs_y, max(0.35, sz.y * 0.24), max(0.45, sz.y * 0.28), 0.0, 1.0)
+        y_gate_cfg = base_coat_cfg.get("wheel_y_gate")
+        if isinstance(y_gate_cfg, (list, tuple)) and len(y_gate_cfg) == 2:
+            y_gate = _map_range(nt, abs_y, float(y_gate_cfg[0]), float(y_gate_cfg[1]), 0.0, 1.0)
+        else:
+            y_gate = _map_range(nt, abs_y, max(0.35, sz.y * 0.24), max(0.45, sz.y * 0.28), 0.0, 1.0)
+        if base_coat_cfg.get("wheel_outer_only", False):
+            # Paint the wheel ring only on faces pointing outward on their own side
+            # (prevents the far-side inner wheel face showing a stray offset ring in side views).
+            _g = nt.nodes.new('ShaderNodeNewGeometry')
+            _sn = nt.nodes.new('ShaderNodeSeparateXYZ')
+            nt.links.new(_g.outputs['Normal'], _sn.inputs['Vector'])
+            _dot = _math(nt, 'MULTIPLY', sep_pos.outputs['Y'], _sn.outputs['Y'])
+            _ok = _math(nt, 'GREATER_THAN', _dot, 0.0)
+            y_gate = _math(nt, 'MULTIPLY', y_gate, _ok)
         return r_min, (r_tire_avg, y_gate)
 
     def _build_digital_pixel_masks(nt, pos_out, cell_macro=0.46, cell_micro=0.17):
@@ -1421,6 +1448,253 @@ def _run_blender_inner(args):
                 abs_y_m = _math(nt, 'ABSOLUTE', sep_p.outputs['Y'])
                 m_sec = _map_range(nt, sep_p.outputs['Y'], -0.02, 0.02, 1.0, 0.0)
                 m_acc = _map_range(nt, abs_y_m, 0.03, 0.05, 1.0, 0.0)
+            elif pattern == "air_gradient_livery":
+                # Smooth multi-tone airframe gradient + symmetric ink-mist flow + subtle panel modulation
+                # Eliminates harsh razor-sharp color cuts and flat blank belly/fuselage expanses.
+                abs_pos = nt.nodes.new('ShaderNodeCombineXYZ')
+                nt.links.new(sep_p.outputs['X'], abs_pos.inputs['X'])
+                nt.links.new(_math(nt, 'ABSOLUTE', sep_p.outputs['Y']), abs_pos.inputs['Y'])
+                nt.links.new(sep_p.outputs['Z'], abs_pos.inputs['Z'])
+
+                n_mist = nt.nodes.new('ShaderNodeTexNoise')
+                n_mist.inputs['Scale'].default_value = 0.20
+                n_mist.inputs['Detail'].default_value = 4.0
+                n_mist.inputs['Roughness'].default_value = 0.56
+                nt.links.new(abs_pos.outputs['Vector'], n_mist.inputs['Vector'])
+
+                n_fine = nt.nodes.new('ShaderNodeTexNoise')
+                n_fine.inputs['Scale'].default_value = 0.55
+                n_fine.inputs['Detail'].default_value = 3.0
+                n_fine.inputs['Roughness'].default_value = 0.50
+                nt.links.new(abs_pos.outputs['Vector'], n_fine.inputs['Vector'])
+
+                # Organic flowing longitudinal + spanwise coordinate (softly warped by symmetric 3D mist)
+                mist_shift = _math(nt, 'MULTIPLY', _math(nt, 'SUBTRACT', n_mist.outputs['Fac'], 0.5), 0.30)
+                flow = _math(nt, 'ADD',
+                             _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 0.52), _math(nt, 'MULTIPLY', abs_ny, 0.48)),
+                             mist_shift)
+
+                # Wide, gentle primary -> secondary transition across fuselage, wings & tail (no razor cut)
+                grad_main = _map_range(nt, flow, 0.24, 0.86, 0.0, 0.92, clamp=True, interp='SMOOTHSTEP')
+                # Belly & lower intake shading gradient + subtle per-panel tonal richness (no flat white belly)
+                belly_grad = _map_range(nt, sep_n.outputs['Z'], -0.85, 0.30, 0.62, 0.0, clamp=True, interp='SMOOTHSTEP')
+                rear_fade = _map_range(nt, nx, 0.08, 0.44, 0.42, 0.0, clamp=True, interp='SMOOTHSTEP')
+                pr = _build_panel_grid_rand(nt, abs_pos.outputs['Vector'], cell=(1.35, 0.95, 0.95))
+                panel_mod = _map_range(nt, pr, 0.15, 0.85, 0.0, 0.18, clamp=True)
+                mist_veil = _map_range(nt, n_fine.outputs['Fac'], 0.32, 0.72, 0.0, 0.22, clamp=True, interp='SMOOTHSTEP')
+
+                m_sec = _math(nt, 'MAXIMUM', grad_main,
+                              _math(nt, 'MAXIMUM', belly_grad,
+                                    _math(nt, 'ADD', rear_fade, _math(nt, 'ADD', panel_mod, mist_veil), clamp=True)))
+
+                # Soft feathered radome & wingtip dark-indigo anchor (replaces abrupt hard radome cut)
+                nose_soft = _map_range(nt, nx, 0.74, 0.96, 0.0, 0.82, clamp=True, interp='SMOOTHSTEP')
+                tip_soft = _map_range(nt, abs_ny, 0.72, 0.98, 0.0, 0.45, clamp=True, interp='SMOOTHSTEP')
+                m_drk = _math(nt, 'MAXIMUM', nose_soft, tip_soft)
+
+                # Soft atmospheric accent mist ribbon along flow mid-band & tail/wing edges (max 0.55 opacity)
+                band_lo = _map_range(nt, flow, 0.42, 0.56, 0.0, 1.0, clamp=True, interp='SMOOTHSTEP')
+                band_hi = _map_range(nt, flow, 0.58, 0.74, 1.0, 0.0, clamp=True, interp='SMOOTHSTEP')
+                ribbon = _math(nt, 'MULTIPLY', band_lo, band_hi)
+                ribbon_mod = _math(nt, 'MULTIPLY', ribbon, _map_range(nt, n_mist.outputs['Fac'], 0.25, 0.78, 0.22, 0.55, clamp=True))
+                tail_glow = _math(nt, 'MULTIPLY',
+                                  _map_range(nt, nx, 0.14, 0.34, 1.0, 0.0, clamp=True, interp='SMOOTHSTEP'),
+                                  _map_range(nt, nz, 0.52, 0.88, 0.0, 0.38, clamp=True, interp='SMOOTHSTEP'))
+                m_acc = _math(nt, 'MAXIMUM', ribbon_mod, tail_glow)
+            elif pattern == "air_ceremonial_noir":
+                # High-detail dark ceremonial / tailored-noir aircraft livery:
+                # Deep obsidian-navy primary + midnight steel-blue ink-mist & rain-streak modulation +
+                # smooth feathered radome + flowing LERX/wingtip/tail-crown accent glow + metallic gold pinstripes.
+                abs_pos = nt.nodes.new('ShaderNodeCombineXYZ')
+                nt.links.new(sep_p.outputs['X'], abs_pos.inputs['X'])
+                nt.links.new(_math(nt, 'ABSOLUTE', sep_p.outputs['Y']), abs_pos.inputs['Y'])
+                nt.links.new(sep_p.outputs['Z'], abs_pos.inputs['Z'])
+
+                n_mist = nt.nodes.new('ShaderNodeTexNoise')
+                n_mist.inputs['Scale'].default_value = 0.24
+                n_mist.inputs['Detail'].default_value = 4.0
+                n_mist.inputs['Roughness'].default_value = 0.55
+                nt.links.new(abs_pos.outputs['Vector'], n_mist.inputs['Vector'])
+
+                # Subtle diagonal "Silent Drizzle" rain-streak micro-texture (3D symmetric, low contrast)
+                rain_u = _math(nt, 'ADD', _math(nt, 'MULTIPLY', sep_p.outputs['X'], 2.6),
+                               _math(nt, 'MULTIPLY', _math(nt, 'ABSOLUTE', sep_p.outputs['Y']), 4.2))
+                rain_w = _math(nt, 'FRACT', _math(nt, 'ADD', rain_u, _math(nt, 'MULTIPLY', n_mist.outputs['Fac'], 0.35)))
+                rain_line = _math(nt, 'MULTIPLY',
+                                  _map_range(nt, rain_w, 0.02, 0.06, 0.0, 1.0, clamp=True),
+                                  _map_range(nt, rain_w, 0.06, 0.14, 1.0, 0.0, clamp=True))
+                rain_gate = _map_range(nt, n_mist.outputs['Fac'], 0.35, 0.72, 0.0, 0.28, clamp=True, interp='SMOOTHSTEP')
+                rain_veil = _math(nt, 'MULTIPLY', rain_line, rain_gate)
+
+                # Flowing organic secondary midnight-steel panels across upper wings, LERX shoulders & intakes
+                mist_shift = _math(nt, 'MULTIPLY', _math(nt, 'SUBTRACT', n_mist.outputs['Fac'], 0.5), 0.22)
+                sweep = _math(nt, 'ADD',
+                              _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 0.56), _math(nt, 'MULTIPLY', abs_ny, 0.62)),
+                              mist_shift)
+                sec_flow = _map_range(nt, sweep, 0.34, 0.78, 0.0, 0.85, clamp=True, interp='SMOOTHSTEP')
+                pr = _build_panel_grid_rand(nt, abs_pos.outputs['Vector'], cell=(2.40, 1.65, 1.65))
+                panel_mod = _map_range(nt, pr, 0.20, 0.80, 0.0, 0.08, clamp=True)
+                # Subtle shoulder lift along mid fuselage & upper engine nacelles
+                shoulder_lift = _math(nt, 'MULTIPLY',
+                                      _map_range(nt, abs_ny, 0.06, 0.24, 0.0, 0.55, clamp=True, interp='SMOOTHSTEP'),
+                                      _map_range(nt, abs_ny, 0.26, 0.44, 1.0, 0.0, clamp=True, interp='SMOOTHSTEP'))
+                m_sec = _math(nt, 'MAXIMUM', sec_flow,
+                              _math(nt, 'ADD', shoulder_lift, _math(nt, 'ADD', panel_mod, rain_veil), clamp=True))
+
+                # Smooth feathered dark obsidian radome & spine/belly shadow anchors (no hard cut)
+                nose_soft = _map_range(nt, nx, 0.77, 0.95, 0.0, 0.88, clamp=True, interp='SMOOTHSTEP')
+                belly_center = _math(nt, 'MULTIPLY',
+                                     _map_range(nt, sep_n.outputs['Z'], -0.65, -0.15, 0.65, 0.0, clamp=True, interp='SMOOTHSTEP'),
+                                     _map_range(nt, abs_ny, 0.0, 0.26, 1.0, 0.0, clamp=True, interp='SMOOTHSTEP'))
+                m_drk = _math(nt, 'MAXIMUM', nose_soft, belly_center)
+
+                # Electric accent glow: (1) LERX-to-wing sweeping ribbon, (2) wingtip & stabilator tip gradient,
+                # (3) vertical tail top diagonal crown, (4) belly nacelle trim rails
+                lerx_diag = _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 0.58), _math(nt, 'MULTIPLY', abs_ny, 0.78))
+                lerx_ribbon = _math(nt, 'MULTIPLY',
+                                    _map_range(nt, lerx_diag, 0.65, 0.70, 0.0, 1.0, clamp=True, interp='SMOOTHSTEP'),
+                                    _map_range(nt, lerx_diag, 0.72, 0.79, 1.0, 0.0, clamp=True, interp='SMOOTHSTEP'))
+                lerx_ribbon = _math(nt, 'MULTIPLY', lerx_ribbon,
+                                    _map_range(nt, nx, 0.20, 0.82, 0.92, 0.28, clamp=True))
+
+                # Wingtip & outer trailing edge blue-flame sweep
+                tip_grad = _math(nt, 'MULTIPLY',
+                                 _map_range(nt, abs_ny, 0.80, 0.97, 0.0, 0.95, clamp=True, interp='SMOOTHSTEP'),
+                                 _map_range(nt, nx, 0.16, 0.66, 0.96, 0.40, clamp=True))
+                # Stabilator outer corner accent sweep (rear horizontal tails: nx in 0.06..0.28, abs_ny in 0.42..0.62, nz < 0.48)
+                stab_tip = _math(nt, 'MULTIPLY',
+                                 _math(nt, 'MULTIPLY',
+                                       _map_range(nt, nx, 0.07, 0.26, 1.0, 0.0, clamp=True, interp='SMOOTHSTEP'),
+                                       _map_range(nt, nz, 0.42, 0.52, 1.0, 0.0, clamp=True)),
+                                 _map_range(nt, abs_ny, 0.44, 0.60, 0.0, 0.86, clamp=True, interp='SMOOTHSTEP'))
+
+                # Vertical tail diagonal crown (upper fin tips: nx < 0.36, nz > 0.72)
+                tail_diag = _math(nt, 'SUBTRACT', nz, _math(nt, 'MULTIPLY', nx, 0.42))
+                tail_crown = _math(nt, 'MULTIPLY',
+                                   _map_range(nt, tail_diag, 0.64, 0.73, 0.0, 0.94, clamp=True, interp='SMOOTHSTEP'),
+                                   _map_range(nt, nx, 0.34, 0.42, 1.0, 0.0, clamp=True))
+
+                # Belly sleek twin longitudinal flame lines flanking engine nacelles
+                belly_rail = _math(nt, 'MULTIPLY',
+                                   _map_range(nt, sep_n.outputs['Z'], -0.55, -0.15, 0.88, 0.0, clamp=True),
+                                   _math(nt, 'MULTIPLY',
+                                         _map_range(nt, abs_ny, 0.242, 0.252, 0.0, 1.0, clamp=True),
+                                         _map_range(nt, abs_ny, 0.264, 0.274, 1.0, 0.0, clamp=True)))
+                belly_rail = _math(nt, 'MULTIPLY', belly_rail,
+                                   _math(nt, 'MULTIPLY',
+                                         _map_range(nt, nx, 0.14, 0.22, 0.0, 1.0, clamp=True),
+                                         _map_range(nt, nx, 0.66, 0.74, 1.0, 0.0, clamp=True)))
+
+                m_acc = _math(nt, 'MAXIMUM', lerx_ribbon,
+                              _math(nt, 'MAXIMUM', tip_grad,
+                                    _math(nt, 'MAXIMUM', stab_tip, _math(nt, 'MAXIMUM', tail_crown, belly_rail))))
+
+                # Crisp Razor-Thin Metallic Amber-Gold Ceremonial Pinstripes (3-5cm precision lines)
+                # 1) Fine gold hairline hugging the LERX-to-wing sweep
+                g_lerx = _math(nt, 'MULTIPLY',
+                               _map_range(nt, lerx_diag, 0.634, 0.637, 0.0, 1.0, clamp=True),
+                               _map_range(nt, lerx_diag, 0.639, 0.642, 1.0, 0.0, clamp=True))
+                g_lerx = _math(nt, 'MULTIPLY', g_lerx,
+                               _math(nt, 'MULTIPLY',
+                                     _map_range(nt, nx, 0.18, 0.23, 0.0, 1.0, clamp=True),
+                                     _map_range(nt, nx, 0.78, 0.83, 1.0, 0.0, clamp=True)))
+                # 2) Crisp narrow gold wingtip cut line
+                g_tip = _math(nt, 'MULTIPLY',
+                              _map_range(nt, abs_ny, 0.788, 0.791, 0.0, 1.0, clamp=True),
+                              _map_range(nt, abs_ny, 0.793, 0.796, 1.0, 0.0, clamp=True))
+                g_tip = _math(nt, 'MULTIPLY', g_tip, _map_range(nt, nx, 0.24, 0.62, 1.0, 0.0, clamp=True))
+                # 3) Crisp narrow gold diagonal fin-crown trim line
+                g_tail = _math(nt, 'MULTIPLY',
+                               _math(nt, 'MULTIPLY',
+                                     _map_range(nt, tail_diag, 0.620, 0.624, 0.0, 1.0, clamp=True),
+                                     _map_range(nt, tail_diag, 0.626, 0.630, 1.0, 0.0, clamp=True)),
+                               _map_range(nt, nx, 0.34, 0.42, 1.0, 0.0, clamp=True))
+                # 4) Nose-to-intake sleek flank gold trim line
+                g_flank = _math(nt, 'MULTIPLY',
+                                _math(nt, 'MULTIPLY',
+                                      _map_range(nt, nz, 0.350, 0.353, 0.0, 1.0, clamp=True),
+                                      _map_range(nt, nz, 0.355, 0.358, 1.0, 0.0, clamp=True)),
+                                _math(nt, 'MULTIPLY',
+                                      _map_range(nt, nx, 0.42, 0.48, 0.0, 1.0, clamp=True),
+                                      _map_range(nt, nx, 0.79, 0.83, 1.0, 0.0, clamp=True)))
+                # 5) Belly twin gold inner hairline accompanying belly flame rail
+                g_belly = _math(nt, 'MULTIPLY',
+                                _map_range(nt, sep_n.outputs['Z'], -0.55, -0.15, 0.95, 0.0, clamp=True),
+                                _math(nt, 'MULTIPLY',
+                                      _map_range(nt, abs_ny, 0.228, 0.231, 0.0, 1.0, clamp=True),
+                                      _map_range(nt, abs_ny, 0.233, 0.236, 1.0, 0.0, clamp=True)))
+                g_belly = _math(nt, 'MULTIPLY', g_belly,
+                                _math(nt, 'MULTIPLY',
+                                      _map_range(nt, nx, 0.14, 0.22, 0.0, 1.0, clamp=True),
+                                      _map_range(nt, nx, 0.66, 0.74, 1.0, 0.0, clamp=True)))
+                m_met = _math(nt, 'MAXIMUM', g_lerx,
+                              _math(nt, 'MAXIMUM', g_tip,
+                                    _math(nt, 'MAXIMUM', g_tail, _math(nt, 'MAXIMUM', g_flank, g_belly))))
+            elif pattern == "air_smooth_gradient":
+                # Seamless multi-zone 3D smooth gradient aircraft livery (zero hard paint edges!):
+                # Smoothly transitions from light ceramic/silver nose & belly -> rich secondary emerald/slate mid-body & wings
+                # -> deep dark obsidian dorsal spine, outer wingtips, feathered radome & upper tailfin.
+                abs_pos = nt.nodes.new('ShaderNodeCombineXYZ')
+                nt.links.new(sep_p.outputs['X'], abs_pos.inputs['X'])
+                nt.links.new(_math(nt, 'ABSOLUTE', sep_p.outputs['Y']), abs_pos.inputs['Y'])
+                nt.links.new(sep_p.outputs['Z'], abs_pos.inputs['Z'])
+
+                n_silk = nt.nodes.new('ShaderNodeTexNoise')
+                n_silk.inputs['Scale'].default_value = 0.22
+                n_silk.inputs['Detail'].default_value = 3.0
+                n_silk.inputs['Roughness'].default_value = 0.50
+                nt.links.new(abs_pos.outputs['Vector'], n_silk.inputs['Vector'])
+                silk_w = _math(nt, 'MULTIPLY', _math(nt, 'SUBTRACT', n_silk.outputs['Fac'], 0.5), 0.08)
+
+                # Smooth upper-surface mask (belly stays crisp light ceramic, upper/sides transition silky-smooth)
+                is_upper = _map_range(nt, sep_n.outputs['Z'], -0.35, 0.28, 0.0, 1.0, clamp=True, interp='SMOOTHSTEP')
+
+                # 1) Secondary rich mid-tone flow (e.g. deep emerald-slate):
+                #    Fades smoothly from bright nose (nx~0.76) -> rich mid/rear fuselage (nx~0.34)
+                #    AND smoothly outward from inner fuselage (abs_ny~0.10) -> mid/outer wings (abs_ny~0.58)
+                axial_flow = _map_range(nt, _math(nt, 'ADD', nx, silk_w), 0.78, 0.24, 0.0, 0.92, clamp=True, interp='SMOOTHSTEP')
+                span_flow  = _map_range(nt, _math(nt, 'ADD', abs_ny, silk_w), 0.12, 0.62, 0.0, 0.95, clamp=True, interp='SMOOTHSTEP')
+                # Upper fuselage & dorsal shoulders get an extra smooth mid-tone wrap so dorsal graphics blend seamlessly
+                dorsal_mid = _math(nt, 'MULTIPLY',
+                                   _map_range(nt, nx, 0.14, 0.74, 0.90, 0.0, clamp=True, interp='SMOOTHSTEP'),
+                                   _map_range(nt, abs_ny, 0.0, 0.26, 1.0, 0.20, clamp=True, interp='SMOOTHSTEP'))
+                sec_raw = _math(nt, 'MAXIMUM', _math(nt, 'MAXIMUM', axial_flow, span_flow), dorsal_mid)
+                # Keep light belly clean, with only gentle 22% secondary tint along outer underwing
+                belly_wing_tint = _math(nt, 'MULTIPLY',
+                                        _map_range(nt, sep_n.outputs['Z'], -0.45, 0.05, 0.24, 0.0, clamp=True, interp='SMOOTHSTEP'),
+                                        _map_range(nt, abs_ny, 0.35, 0.85, 0.0, 1.0, clamp=True, interp='SMOOTHSTEP'))
+                m_sec = _math(nt, 'MAXIMUM', _math(nt, 'MULTIPLY', sec_raw, is_upper), belly_wing_tint)
+
+                # 2) Deep dark obsidian core gradient (zero sharp lines — ultra-smooth feathered transitions):
+                #    (a) Soft elliptical dorsal spine dark cradle (merges spine graphics effortlessly into fuselage!)
+                spine_x = _math(nt, 'MULTIPLY',
+                                _map_range(nt, nx, 0.18, 0.34, 0.0, 1.0, clamp=True, interp='SMOOTHSTEP'),
+                                _map_range(nt, nx, 0.56, 0.74, 1.0, 0.0, clamp=True, interp='SMOOTHSTEP'))
+                spine_y = _map_range(nt, abs_ny, 0.04, 0.22, 1.0, 0.0, clamp=True, interp='SMOOTHSTEP')
+                spine_drk = _math(nt, 'MULTIPLY', _math(nt, 'MULTIPLY', spine_x, spine_y),
+                                  _map_range(nt, sep_n.outputs['Z'], 0.05, 0.45, 0.0, 0.92, clamp=True, interp='SMOOTHSTEP'))
+                #    (b) Outer wing smooth fade into deep obsidian (abs_ny 0.50 -> 0.90)
+                wing_drk = _math(nt, 'MULTIPLY',
+                                 _map_range(nt, abs_ny, 0.48, 0.90, 0.0, 0.88, clamp=True, interp='SMOOTHSTEP'),
+                                 is_upper)
+                #    (c) Tailfin & rear stabilator gentle dark upper gradient
+                tail_drk = _math(nt, 'MULTIPLY',
+                                 _map_range(nt, nx, 0.05, 0.34, 0.82, 0.0, clamp=True, interp='SMOOTHSTEP'),
+                                 _map_range(nt, nz, 0.38, 0.82, 0.18, 0.90, clamp=True, interp='SMOOTHSTEP'))
+                #    (d) Smooth feathered radome nose cap (no harsh black band)
+                nose_drk = _map_range(nt, nx, 0.85, 0.96, 0.0, 0.92, clamp=True, interp='SMOOTHSTEP')
+                m_drk = _math(nt, 'MAXIMUM', spine_drk,
+                              _math(nt, 'MAXIMUM', wing_drk, _math(nt, 'MAXIMUM', tail_drk, nose_drk)))
+
+                # 3) Subtle atmospheric accent glow along extreme wingtips & upper tailfin trailing crest
+                tip_acc = _math(nt, 'MULTIPLY',
+                                _map_range(nt, abs_ny, 0.86, 0.99, 0.0, 0.42, clamp=True, interp='SMOOTHSTEP'),
+                                is_upper)
+                tail_acc = _math(nt, 'MULTIPLY',
+                                 _map_range(nt, nx, 0.08, 0.28, 1.0, 0.0, clamp=True, interp='SMOOTHSTEP'),
+                                 _map_range(nt, nz, 0.72, 0.96, 0.0, 0.35, clamp=True, interp='SMOOTHSTEP'))
+                m_acc = _math(nt, 'MAXIMUM', tip_acc, tail_acc)
+                m_met = _map_range(nt, nz, 0.01, 0.02, 0.0, 0.0)
             elif pattern == "geometric_split":
                 diag = _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 0.85), _math(nt, 'MULTIPLY', abs_ny, 0.75))
                 m_sec = _map_range(nt, diag, 0.68, 0.70, 0.0, 1.0)
@@ -1706,6 +1980,68 @@ def _run_blender_inner(args):
                 m_drk = m_low_wheel
                 m_acc = m_diag_line
                 m_met = m_spine
+            elif pattern == "ground_twin_pop_noir":
+                # High-contrast Twin Pop-Art Matte Noir ground livery:
+                # Matte obsidian primary (#181A20) + cool slate highlights (#2C313C) +
+                # diagonal centerline cyan lightning split (#00E5D4 -> m_met metallic gloss) +
+                # Left half magenta/secondary pop slashes vs Right half crimson/accent pop slashes.
+                x_m = sep_p.outputs['X']
+                y_m = sep_p.outputs['Y']
+                z_m = sep_p.outputs['Z']
+                abs_y_m = _math(nt, 'ABSOLUTE', y_m)
+                armor_z_max = min(mx.z, mn.z + 2.85)
+                az = _map_range(nt, z_m, mn.z, armor_z_max, 0.0, 1.0)
+                if part_role == "turret" or "turret" in part_role:
+                    # Sleek matte obsidian turret with cool slate beveled upper cheeks + crisp cyan trim line
+                    m_sec = _math(nt, 'MULTIPLY',
+                                  _map_range(nt, az, 0.78, 0.83, 0.0, 1.0),
+                                  _map_range(nt, abs_y_m, 0.25, 0.55, 0.0, 0.65))
+                    # Subtle diagonal crimson accent block on turret lower rear shoulder
+                    t_diag = _math(nt, 'ADD', _math(nt, 'MULTIPLY', x_m, 0.45), _math(nt, 'MULTIPLY', y_m, 0.65))
+                    m_acc = _math(nt, 'MULTIPLY',
+                                  _map_range(nt, t_diag, -0.55, -0.50, 0.0, 1.0),
+                                  _map_range(nt, t_diag, -0.42, -0.37, 1.0, 0.0))
+                    m_acc = _math(nt, 'MULTIPLY', m_acc, _map_range(nt, az, 0.72, 0.78, 0.0, 1.0))
+                    # Razor cyan hairline along turret roof perimeter
+                    m_met = _math(nt, 'MULTIPLY',
+                                  _map_range(nt, az, 0.880, 0.888, 0.0, 1.0),
+                                  _map_range(nt, az, 0.896, 0.904, 1.0, 0.0))
+                    m_drk = _map_range(nt, az, 0.70, 0.74, 1.0, 0.0)
+                else:
+                    # Hull body: matte obsidian base + cool slate upper bevels + diagonal twin split on UFP/roof
+                    # Diagonal centerline split: u_split = Y + 0.16 * X (angled across nose & roof)
+                    u_split = _math(nt, 'ADD', y_m, _math(nt, 'MULTIPLY', x_m, 0.14))
+                    abs_split = _math(nt, 'ABSOLUTE', u_split)
+                    is_top_or_ufp = _map_range(nt, sep_n.outputs['Z'], 0.35, 0.52, 0.0, 1.0)
+
+                    # Cool slate metallic-gray geometric bevel panels on upper fenders & front glacis shoulders
+                    diag_s = _math(nt, 'ADD', _math(nt, 'MULTIPLY', x_m, 0.52), _math(nt, 'MULTIPLY', abs_y_m, 0.75))
+                    sf = _math(nt, 'FRACT', _math(nt, 'MULTIPLY', diag_s, 0.48))
+                    m_sec = _math(nt, 'MULTIPLY',
+                                  _map_range(nt, sf, 0.56, 0.60, 0.0, 0.85),
+                                  _map_range(nt, az, 0.44, 0.50, 0.0, 1.0))
+
+                    # High-contrast diagonal crimson/pop geometric blocks on UFP/roof flanks (outside centerline)
+                    g_diag = _math(nt, 'ADD', _math(nt, 'MULTIPLY', x_m, 0.72), _math(nt, 'MULTIPLY', abs_y_m, -0.58))
+                    gf = _math(nt, 'FRACT', _math(nt, 'MULTIPLY', g_diag, 0.55))
+                    pop_block = _math(nt, 'MULTIPLY',
+                                      _map_range(nt, gf, 0.74, 0.77, 0.0, 1.0),
+                                      _map_range(nt, gf, 0.88, 0.91, 1.0, 0.0))
+                    # Apply pop geometric slashes on UFP & outer roof shoulders + side front fender corner
+                    ufp_roof_gate = _math(nt, 'MULTIPLY', is_top_or_ufp, _map_range(nt, abs_split, 0.22, 0.34, 0.0, 1.0))
+                    m_acc = _math(nt, 'MULTIPLY', pop_block, ufp_roof_gate)
+
+                    # Crisp fluorescent-cyan diagonal centerline bolt splitting UFP & roof + sleek side upper rail
+                    cyan_center = _math(nt, 'MULTIPLY',
+                                        _map_range(nt, abs_split, 0.035, 0.055, 1.0, 0.0),
+                                        is_top_or_ufp)
+                    cyan_rail = _math(nt, 'MULTIPLY',
+                                      _math(nt, 'MULTIPLY',
+                                            _map_range(nt, z_m, 2.02, 2.035, 0.0, 1.0),
+                                            _map_range(nt, z_m, 2.055, 2.070, 1.0, 0.0)),
+                                      _map_range(nt, abs_y_m, 1.15, 1.28, 0.0, 1.0))
+                    m_met = _math(nt, 'MAXIMUM', cyan_center, cyan_rail)
+                    m_drk = _map_range(nt, az, 0.34, 0.40, 1.0, 0.0)
             elif pattern == "geometric_split":
                 diag = _math(nt, 'ADD', _math(nt, 'MULTIPLY', nx, 0.72), _math(nt, 'MULTIPLY', nz, 0.65))
                 m_sec = _map_range(nt, diag, 0.64, 0.650, 0.0, 1.0)
